@@ -588,14 +588,15 @@ class Setup extends PolymerElement {
   }
 
   onUpdateParam_(e) {
-      if (!e || !e.detail) {
+      if (!e || !e.detail || !this.cropper) {
         return;
       }
       const value = parseInt(e.detail.value, 10);
       if (isNaN(value)) {
         return;
       }
-      const param = e.path[0].dataset.param;
+      const target = e.composedPath ? e.composedPath()[0] : e.target;
+      const param = target.dataset.param;
       const data = this.cropper.getData();
       data[param] = value;
       this.cropper.setData(data);

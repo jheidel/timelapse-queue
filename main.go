@@ -63,8 +63,8 @@ func main() {
 
 	filebrowse.WatchMountHealthy(*root)
 	fb := filebrowse.NewFileBrowser(*root)
-	ih := &filebrowse.ImageHost{fb}
-	lh := &filebrowse.LogHost{fb}
+	ih := &filebrowse.ImageHost{Browser: fb}
+	lh := &filebrowse.LogHost{Browser: fb}
 
 	jq := engine.NewJobQueue()
 	go jq.Loop(context.Background())

@@ -37,7 +37,7 @@ func SizeAfterRotate(sz image.Rectangle, degrees int) image.Rectangle {
 
 func (r *Rotate) rotate(in *image.RGBA) *image.RGBA {
 	dst := image.NewRGBA(SizeAfterRotate(in.Bounds(), r.Degrees))
-	graphics.Rotate(dst, in, &graphics.RotateOptions{toRadians(r.Degrees)})
+	graphics.Rotate(dst, in, &graphics.RotateOptions{Angle: toRadians(r.Degrees)})
 	return dst
 }
 

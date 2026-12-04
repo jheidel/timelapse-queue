@@ -16,7 +16,6 @@ debugfs: web/build
 
 go:
 	go mod download
-	go get -d -u -v  # Attempt upgrade
 	go build -ldflags "-X main.BuildTimestamp=$(ts)"
 
 .PHONY: debug build

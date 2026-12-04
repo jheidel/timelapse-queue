@@ -284,11 +284,12 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 				dualErrorf("Deadline exceeded waiting for next frame")
 
 				wp := func(s string, o func(*profile.Profile)) {
-					ppath := profile.ProfilePath(timelapse.GetOutputFullPath(fmt.Sprintf("timeout_%s_profile", s)))
+					outPath := timelapse.GetOutputFullPath(fmt.Sprintf("timeout_%s_profile", s))
+					ppath := profile.ProfilePath(outPath)
 					p := profile.Start(o, ppath)
 					time.Sleep(10 * time.Second)
 					p.Stop()
-					dualErrorf("%s profile written to %s", s, ppath)
+					dualErrorf("%s profile written to %s", s, outPath)
 				}
 				wp("cpu", profile.CPUProfile)
 				wp("memory", profile.MemProfile)

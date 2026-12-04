@@ -65,14 +65,12 @@ func TestIntegration(t *testing.T) {
 
 	// TODO: chromedp.Click doesn't seem to work, uncaught exceptions?
 
-	shortSleep := func(ctx context.Context) error {
+	shortSleep := func(ctx context.Context, _ *chromedp.Target) error {
 		// TODO: ideally would replace this with a wait on the polymer dom
 		// flush
 		time.Sleep(time.Second)
 		return nil
 	}
-
-	var dummy bool
 
 	// Clean up our output files once we're finished testing.
 	defer func() {
@@ -88,36 +86,36 @@ func TestIntegration(t *testing.T) {
 	if *wait {
 		runCtx = ctx
 	}
-	if err := chromedp.Run(runCtx,
+	if err := chromedp.Do(runCtx,
 		chromedp.Navigate(*address),
 		// Click first folder.
-		chromedp.WaitVisible(first_folder, chromedp.ByJSPath),
-		chromedp.ActionFunc(shortSleep),
-		chromedp.Evaluate(first_folder+".click(); true;", &dummy),
+		chromedp.WaitVisible(chromedp.JSPath(first_folder)),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](first_folder+".click(); true;"),
 		// Add first timelapse.
-		chromedp.WaitVisible(add_part, chromedp.ByJSPath),
-		chromedp.ActionFunc(shortSleep),
-		chromedp.Evaluate(add_part+".click(); true;", &dummy),
+		chromedp.WaitVisible(chromedp.JSPath(add_part)),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](add_part+".click(); true;"),
 		// Click new job.
-		chromedp.WaitVisible(new_job, chromedp.ByJSPath),
-		chromedp.ActionFunc(shortSleep),
-		chromedp.Evaluate(new_job+".click(); true;", &dummy),
+		chromedp.WaitVisible(chromedp.JSPath(new_job)),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](new_job+".click(); true;"),
 		// Wait for cropper to finish loading.
-		chromedp.WaitVisible(cropper, chromedp.ByJSPath),
+		chromedp.WaitVisible(chromedp.JSPath(cropper)),
 		// Input filename.
-		chromedp.WaitVisible(output_filename, chromedp.ByJSPath),
-		chromedp.ActionFunc(shortSleep),
-		chromedp.SendKeys(output_filename, "output", chromedp.ByJSPath),
+		chromedp.WaitVisible(chromedp.JSPath(output_filename)),
+		chromedp.Func(shortSleep),
+		chromedp.SendKeys(chromedp.JSPath(output_filename), "output"),
 		// Add timelapse to the queue.
-		chromedp.ActionFunc(shortSleep),
-		chromedp.Evaluate(add_button+".click(); true;", &dummy),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](add_button+".click(); true;"),
 		// Wait for timelapse conversion to complete.
-		chromedp.ActionFunc(shortSleep),
-		chromedp.WaitVisible(queue_done, chromedp.ByJSPath),
+		chromedp.Func(shortSleep),
+		chromedp.WaitVisible(chromedp.JSPath(queue_done)),
 		// Remove the finished job.
-		chromedp.WaitVisible(remove_job, chromedp.ByJSPath),
-		chromedp.ActionFunc(shortSleep),
-		chromedp.Evaluate(remove_job+".click(); true;", &dummy),
+		chromedp.WaitVisible(chromedp.JSPath(remove_job)),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](remove_job+".click(); true;"),
 	); err != nil {
 		if outLog, err := ioutil.ReadFile("testdata/output.mp4.log"); err != nil {
 			log.Printf("FFmpeg output:\n%s", string(outLog))

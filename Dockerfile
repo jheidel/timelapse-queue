@@ -36,10 +36,8 @@ COPY . .
 COPY --from=builder-web /web/build/ /go/src/timelapse-queue/web/build/
 
 # Install go-bindata-assetfs executable for constructing our archive.
-RUN go get github.com/go-bindata/go-bindata/...
-RUN go install github.com/go-bindata/go-bindata/...
-RUN go get github.com/elazarl/go-bindata-assetfs/...
-RUN go install github.com/elazarl/go-bindata-assetfs/...
+RUN go install github.com/go-bindata/go-bindata/...@latest
+RUN go install github.com/elazarl/go-bindata-assetfs/...@latest
 
 # Build the standalone executable.
 RUN make build
@@ -59,7 +57,7 @@ RUN mkdir -p /mnt/fsroot
 
 # Use local timezone.
 # TODO use system time instead of hardcoded.
-RUN apk add --update tzdata
+RUN apk add --no-cache tzdata
 ENV TZ=America/Los_Angeles
 
 EXPOSE 80
