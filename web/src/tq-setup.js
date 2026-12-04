@@ -2805,14 +2805,16 @@ export class Setup extends LitElement {
               </span>
             </div>
 
-            <div class="summary-row">
-              <span class="summary-row-label">Output Length</span>
-              <span class="summary-row-value">
-                ${this.timelapse
-                  ? `${this._outputFrames} frames · ${this._outputDuration}`
-                  : 'Loading…'}
-              </span>
-            </div>
+            ${this.renameOnly
+              ? html`
+                  <div class="summary-row">
+                    <span class="summary-row-label">Output Images</span>
+                    <span class="summary-row-value">
+                      ${this.timelapse ? `${this._outputFrames} images` : 'Loading…'}
+                    </span>
+                  </div>
+                `
+              : ''}
 
             ${!this.renameOnly && this.crop.width > 0
               ? html`
@@ -2875,6 +2877,44 @@ export class Setup extends LitElement {
           </div>
 
           <md-divider></md-divider>
+
+          ${!this.renameOnly
+            ? (() => {
+                const fpsNum = parseInt(this.fps, 10) || 60;
+                const secs = this._outputFrames / fpsNum;
+                const isShort = Boolean(this.timelapse) && this._outputFrames > 0 && secs < 3;
+                const shortHint =
+                  this.skipEnabled && fpsNum > 30
+                    ? 'Short clip. Try 30 fps or less frame skip.'
+                    : fpsNum > 30
+                      ? 'Short clip. Try 30 fps to double the length.'
+                      : 'Short clip (under 3 seconds).';
+                return html`
+                  <div class="duration-callout ${isShort ? 'is-short' : ''}">
+                    <div class="duration-callout-top">
+                      <span class="duration-callout-label">
+                        <tq-icon name="${isShort ? 'warning' : 'schedule'}"></tq-icon>
+                        Output Duration
+                      </span>
+                      <span class="duration-callout-fps">${fpsNum} fps</span>
+                    </div>
+                    <div class="duration-callout-main">
+                      <span class="duration-callout-value">
+                        ${this.timelapse ? this._outputDuration : '…'}
+                      </span>
+                      <span class="duration-callout-frames">
+                        ${this.timelapse
+                          ? `${this._outputFrames} ${this._outputFrames === 1 ? 'frame' : 'frames'}${secs >= 60 ? ` · ${Math.round(secs)}s` : ''}`
+                          : 'Loading…'}
+                      </span>
+                    </div>
+                    ${isShort
+                      ? html`<div class="duration-callout-note">${shortHint}</div>`
+                      : ''}
+                  </div>
+                `;
+              })()
+            : ''}
 
           ${this.error
             ? html`

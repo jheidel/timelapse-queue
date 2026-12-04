@@ -210,4 +210,100 @@ export const sharedStyles = css`
     --tq-icon-size: 20px;
     color: var(--md-sys-color-error);
   }
+
+  /* Unified Output Duration Callout (shared by Browse Selected Parts & Configure Job Summary) */
+  .duration-callout {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: var(--tq-radius-md);
+    background-color: color-mix(in srgb, var(--md-sys-color-primary-container) 58%, var(--md-sys-color-surface-container-low));
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 22%, var(--md-sys-color-outline-variant));
+  }
+
+  .duration-callout-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .duration-callout-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.45px;
+    color: var(--md-sys-color-primary);
+  }
+
+  .duration-callout-label tq-icon {
+    --tq-icon-size: 15px;
+  }
+
+  .duration-callout-fps {
+    padding: 2px 8px;
+    border-radius: var(--tq-radius-pill);
+    background-color: var(--md-sys-color-surface-container-lowest);
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+  }
+
+  .duration-callout-main {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+
+  .duration-callout-value {
+    font-size: 28px;
+    font-weight: 600;
+    line-height: 32px;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--md-sys-color-on-primary-container);
+  }
+
+  .duration-callout-frames {
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .duration-callout.is-short {
+    background-color: var(--tq-status-interrupted-bg);
+    border-color: color-mix(in srgb, var(--tq-status-interrupted-accent) 45%, var(--md-sys-color-outline-variant));
+  }
+
+  .duration-callout.is-short .duration-callout-label {
+    color: var(--tq-status-interrupted-fg);
+  }
+
+  .duration-callout.is-short .duration-callout-label tq-icon {
+    color: var(--tq-status-interrupted-accent);
+  }
+
+  .duration-callout.is-short .duration-callout-value {
+    color: var(--tq-status-interrupted-fg);
+  }
+
+  .duration-callout.is-short .duration-callout-frames {
+    color: color-mix(in srgb, var(--tq-status-interrupted-fg) 84%, transparent);
+  }
+
+  .duration-callout-note {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--tq-status-interrupted-fg);
+    padding-top: 2px;
+  }
 `;

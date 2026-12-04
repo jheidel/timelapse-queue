@@ -1,6 +1,9 @@
 package filebrowse
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -38,5 +41,24 @@ func TestExistingOutputFiles(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("existingOutputFiles[%d] = %q, want %q (all=%v)", i, got[i], want[i], got)
 		}
+	}
+}
+
+func TestFileBrowserResponseIncludesOpenPathPrefix(t *testing.T) {
+	dir := t.TempDir()
+	fb := NewFileBrowser(dir)
+	fb.OpenPathPrefix = `Z:\`
+
+	rec := httptest.NewRecorder()
+	fb.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/filebrowser?path=", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.OpenPathPrefix != `Z:\` {
+		t.Fatalf("OpenPathPrefix = %q, want %q", resp.OpenPathPrefix, `Z:\`)
 	}
 }

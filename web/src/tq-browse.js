@@ -523,31 +523,6 @@ export class Browse extends LitElement {
         flex-shrink: 0;
       }
 
-      .summary-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px 12px;
-      }
-
-      .metric {
-        display: flex;
-        flex-direction: column;
-      }
-
-      .metric-label {
-        font-size: 11px;
-        font-weight: 500;
-        text-transform: uppercase;
-        letter-spacing: 0.4px;
-        color: var(--md-sys-color-on-surface-variant);
-      }
-
-      .metric-value {
-        font-size: 14px;
-        font-weight: 500;
-        color: var(--md-sys-color-on-surface);
-      }
-
       .sidebar-actions {
         display: flex;
         flex-direction: column;
@@ -591,17 +566,31 @@ export class Browse extends LitElement {
     `,
   ];
 
+  _rootLabel() {
+    const raw = (this.response?.OpenPathPrefix || '').trim();
+    if (!raw) {
+      return 'Home';
+    }
+    // Keep bare Windows drive root ("Z:\") or POSIX root ("/") intact;
+    // trim trailing slash on longer paths (e.g. "/media/timelapses/" -> "/media/timelapses").
+    if (/^[A-Za-z]:\\$/.test(raw) || raw === '/') {
+      return raw;
+    }
+    return raw.replace(/[\\/]+$/, '');
+  }
+
   render() {
     const parents = this.response?.Parents || [];
     const dirs = this.response?.Dirs || [];
     const timelapses = this.response?.Timelapses || [];
     const totalCount = this.timelapseSummary?.Count ?? this.parts.reduce((s, p) => s + (p.Count || 0), 0);
+    const rootLabel = this._rootLabel();
 
     const commonDir = this.recentCommon?.dir || '';
     const recentCount = this.recentCommon?.count || 0;
     const showRecentShortcut =
       Boolean(commonDir) && normalizeDirPath(this.path) !== normalizeDirPath(commonDir);
-    const recentSegments = commonDir ? ['Home', ...commonDir.split('/').filter(Boolean)] : [];
+    const recentSegments = commonDir ? [rootLabel, ...commonDir.split('/').filter(Boolean)] : [];
     const showRepeatLast = Boolean(this.lastJob?.Path) && this.parts.length === 0;
     const lastJobName = this.lastJob
       ? `${this.lastJob.OutputName || 'Untitled'}${this.lastJob.RenameOnly ? '000000.jpg' : '.mp4'}`
@@ -649,7 +638,7 @@ export class Browse extends LitElement {
                         @click="${() => this._onSelectDir(item.Path)}"
                       >
                         <tq-icon name="${isHome ? 'home' : 'folder'}"></tq-icon>
-                        <span>${isHome ? 'Home' : item.Name}</span>
+                        <span>${isHome ? rootLabel : item.Name}</span>
                       </button>
                     `;
                   })}
@@ -806,16 +795,34 @@ export class Browse extends LitElement {
 
                   <md-divider></md-divider>
 
-                  <div class="summary-grid">
-                    <div class="metric">
-                      <span class="metric-label">Total Frames</span>
-                      <span class="metric-value">${totalCount} images</span>
-                    </div>
-                    <div class="metric">
-                      <span class="metric-label">Duration (60 fps)</span>
-                      <span class="metric-value">${formatDuration(totalCount, 60)}</span>
-                    </div>
-                  </div>
+                  ${(() => {
+                    const estSecs = totalCount / 60;
+                    const isShort = totalCount > 0 && estSecs < 3;
+                    return html`
+                      <div class="duration-callout ${isShort ? 'is-short' : ''}">
+                        <div class="duration-callout-top">
+                          <span class="duration-callout-label">
+                            <tq-icon name="${isShort ? 'warning' : 'schedule'}"></tq-icon>
+                            Output Duration
+                          </span>
+                          <span class="duration-callout-fps">60 fps</span>
+                        </div>
+                        <div class="duration-callout-main">
+                          <span class="duration-callout-value">${formatDuration(totalCount, 60)}</span>
+                          <span class="duration-callout-frames">
+                            ${totalCount} ${totalCount === 1 ? 'frame' : 'frames'}${estSecs >= 60 ? ` · ${Math.round(estSecs)}s` : ''}
+                          </span>
+                        </div>
+                        ${isShort
+                          ? html`
+                              <div class="duration-callout-note">
+                                Short clip at 60 fps (you can switch to 30 fps in Configure).
+                              </div>
+                            `
+                          : ''}
+                      </div>
+                    `;
+                  })()}
 
                   <div class="sidebar-actions">
                     <md-filled-button class="finalize" trailing-icon @click="${this._onFinalize}">

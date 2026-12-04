@@ -36,6 +36,10 @@ type FileBrowser struct {
 	// Root is the base of the file system to serve up
 	Root string
 
+	// OpenPathPrefix is an optional client-visible display prefix for Root
+	// (e.g. "Z:\" or "/media/timelapses/").
+	OpenPathPrefix string
+
 	// listCache is the cache used for (possibly expensive) file list operations
 	listCache *cache.Cache
 }
@@ -53,9 +57,10 @@ type Directory struct {
 	Path string
 }
 type Response struct {
-	Parents    []*Directory
-	Dirs       []*Directory
-	Timelapses []*Timelapse
+	OpenPathPrefix string `json:"OpenPathPrefix,omitempty"`
+	Parents        []*Directory
+	Dirs           []*Directory
+	Timelapses     []*Timelapse
 }
 
 func (f *FileBrowser) GetFullPath(p string) (string, error) {
@@ -263,6 +268,7 @@ func (f *FileBrowser) listPath(p string) (*Response, error) {
 		}
 	}
 
+	r.OpenPathPrefix = f.OpenPathPrefix
 	return r, nil
 }
 

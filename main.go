@@ -95,6 +95,7 @@ func main() {
 		prefix = os.Getenv("OPEN_PATH_PREFIX")
 	}
 	jq.SetOpenPathPrefix(prefix)
+	fb.OpenPathPrefix = jq.OpenPathPrefix
 	if jq.OpenPathPrefix != "" {
 		log.Infof("Configured client Open path prefix: %s", jq.OpenPathPrefix)
 	}
