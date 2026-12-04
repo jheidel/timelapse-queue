@@ -17,9 +17,10 @@ The easiest way to use Timelapse Queue is the standalone **Desktop App** for Win
 2. **Open Timelapse Queue** and select a folder containing your photos (use **Choose Folder…** to jump to any drive or SD card).
 3. **Add one or more sequences**, tweak crop/effects if you like, and **queue your renders**. Closing the window collapses the app to your system tray so queued renders keep running in the background and notify you when finished.
 
-> **First-run note (unsigned builds):**
-> - **macOS:** Builds are intentionally unsigned because Apple requires a paid ($99/year) Apple Developer subscription. On first launch, right-click **Timelapse Queue** in Applications and choose **Open** (or run `xattr -cr "/Applications/Timelapse Queue.app"` once in Terminal).
-> - **Windows:** Until Windows code signing is enabled, SmartScreen may appear on first launch — click **More info → Run anyway**.
+> **First-run note & code signing:**
+> - **Windows:** Free Windows code signing is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (see the [Code Signing Policy](#code-signing-policy)). If SmartScreen appears on unsigned pre-approval builds, click **More info → Run anyway**. Uninstall anytime via Windows **Settings → Apps** (or delete the portable `.exe`).
+> - **macOS:** Builds are intentionally unsigned because Apple requires a paid ($99/year) Apple Developer subscription. On first launch, right-click **Timelapse Queue** in Applications and choose **Open** (or run `xattr -cr "/Applications/Timelapse Queue.app"` once in Terminal). Uninstall by deleting the app from Applications.
+> - **Linux:** Uninstall `.deb` via `sudo apt remove timelapse-queue-desktop` or delete the `.AppImage` file.
 
 *Running on a NAS or want to offload heavyweight renders onto another machine? See the [Docker Server Setup](#docker-server-setup) below.*
 
@@ -139,8 +140,11 @@ npm run dist
 
 Automated cross-platform desktop releases are built via [GitHub Actions](https://github.com/jheidel/timelapse-queue/actions/workflows/release.yml) and published to [GitHub Releases](https://github.com/jheidel/timelapse-queue/releases) whenever a `v*` tag (such as `v2.1.0`) is pushed or triggered manually.
 
-### Privacy & Code Signing Policy
+### Code Signing Policy
 
-- **Privacy:** Timelapse Queue runs 100% locally on your machine (or your own Docker server). It does not collect analytics, telemetry, or crash reports, and never sends your photos, videos, or usage data to any external network service.
-- **Maintainer roles:** Source commits, reviews, and release approvals are maintained by the repository owner ([@jheidel](https://github.com/jheidel)).
-- **Integrity:** Official desktop releases are built automatically from this public repository via [GitHub Actions](https://github.com/jheidel/timelapse-queue/actions/workflows/release.yml) and include `SHA256SUMS.txt` checksums.
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Committers and reviewers:** [@jheidel](https://github.com/jheidel)
+- **Approvers:** [@jheidel](https://github.com/jheidel)
+- **Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Timelapse Queue runs locally on your machine (or your own self-hosted Docker server) and does not collect analytics, telemetry, or crash reports.
+- **Build provenance:** Official desktop releases are built automatically from this public repository via [GitHub Actions](https://github.com/jheidel/timelapse-queue/actions/workflows/release.yml) and published with `SHA256SUMS.txt` checksums.
