@@ -8,6 +8,7 @@ import (
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -22,9 +23,10 @@ import (
 )
 
 var (
-	port    = flag.Int("port", 8080, "Port to host web frontend (http).")
-	portSSL = flag.Int("port_ssl", 8443, "Port to host web frontend (https). Requires cert files set in env.")
-	root    = flag.String("root", "/home/jeff", "Filesystem root.")
+	port     = flag.Int("port", 8080, "Port to host web frontend (http).")
+	portSSL  = flag.Int("port_ssl", 8443, "Port to host web frontend (https). Requires cert files set in env.")
+	root     = flag.String("root", "/home/jeff", "Filesystem root.")
+	stateDir = flag.String("state_dir", "", "Directory to persist queue state (SQLite DB). Empty keeps state in memory.")
 
 	// Timestamp that can be set with ldflags for versioning.
 	// Expected to be empty, or unix seconds.
@@ -70,7 +72,23 @@ func main() {
 	ih := &filebrowse.ImageHost{Browser: fb}
 	lh := &filebrowse.LogHost{Browser: fb}
 
-	jq := engine.NewJobQueue()
+	var dbPath string
+	if *stateDir != "" {
+		dbPath = filepath.Join(*stateDir, "queue.db")
+		log.Infof("Using persistent queue state database at %s", dbPath)
+	} else {
+		log.Info("No --state_dir configured; using in-memory queue state")
+	}
+	store, err := engine.OpenJobStore(dbPath)
+	if err != nil {
+		log.Fatalf("Unable to open queue state database: %v", err)
+	}
+	defer store.Close()
+
+	jq, err := engine.NewJobQueueWithStore(store, fb)
+	if err != nil {
+		log.Fatalf("Unable to initialize job queue: %v", err)
+	}
 	go jq.Loop(context.Background())
 
 	eng := &engine.TestServer{
@@ -87,6 +105,7 @@ func main() {
 		http.Handle("/queue", jq)
 		http.HandleFunc("/queue-cancel", jq.ServeCancel)
 		http.HandleFunc("/queue-remove", jq.ServeRemove)
+		http.HandleFunc("/queue-retry", jq.ServeRetry)
 		http.HandleFunc("/profiles", engine.ServeProfiles)
 		http.Handle("/metrics", promhttp.Handler())
 		http.Handle("/",

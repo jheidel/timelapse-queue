@@ -44,6 +44,9 @@ class Queue extends PolymerElement {
         .queue-failed {
           background: #FFCCCC;
         }
+        .queue-interrupted {
+          background: #FFE0B2;
+        }
         .jobname {
           font-weight: bold;
         }
@@ -94,6 +97,9 @@ class Queue extends PolymerElement {
                 <div hidden$="[[!isState_(item, 'active')]]">
                     <paper-button data-jobid$="[[item.ID]]" data-url="/queue-cancel" data-opname="cancel" on-tap="onOp_" raised>Cancel</paper-button>
                 </div>
+                <div hidden$="[[!isState_(item, 'interrupted', 'failed')]]">
+                    <paper-button class="retry-button" data-jobid$="[[item.ID]]" data-url="/queue-retry" data-opname="retry" on-tap="onOp_" raised>Retry</paper-button>
+                </div>
                 <div hidden$="[[isState_(item, 'active', 'cancel')]]">
                     <paper-button class="remove-button" data-jobid$="[[item.ID]]" data-url="/queue-remove" data-opname="remove" on-tap="onOp_" raised>Remove</paper-button>
                 </div>
@@ -135,20 +141,19 @@ class Queue extends PolymerElement {
   }
 
   onOp_(e) {
-    const jobid = e.target.dataset.jobid;
-    const url = e.target.dataset.url;
-    this.opName_ = e.target.dataset.opname;
+    const target = e.currentTarget;
+    const jobid = target.dataset.jobid;
+    const url = target.dataset.url;
+    this.opName_ = target.dataset.opname;
     this.$.op.url = url;
-    this.$.op.headers={'content-type': 'application/x-www-form-urlencoded'};
+    this.$.op.headers = {'content-type': 'application/x-www-form-urlencoded'};
     this.$.op.body = {'id': jobid};
     this.$.op.generateRequest();
-
-    // Force a state refresh.
-    this.$.fetch.generateRequest();
   }
 
   onOpSuccess_(e) {
     this.toast_("Job " + this.opName_ + " succeeded.");
+    this.$.fetch.generateRequest();
   }
 
   onOpError_(e) {

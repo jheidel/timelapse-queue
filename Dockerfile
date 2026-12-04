@@ -51,9 +51,11 @@ WORKDIR /app
 COPY --from=builder-go /go/src/timelapse-queue/timelapse-queue /app
 RUN apk add --no-cache ffmpeg libjpeg-turbo
 
-# Create the mountpoint. The user is expected to run the image with a
-# filesystem bound here.
-RUN mkdir -p /mnt/fsroot
+# Create mount points. The user is expected to bind their timelapse media
+# directory to /mnt/fsroot and a persistent directory to /mnt/state for the
+# SQLite queue database.
+RUN mkdir -p /mnt/fsroot /mnt/state && chmod 777 /mnt/state
+VOLUME ["/mnt/state"]
 
 # Use local timezone.
 # TODO use system time instead of hardcoded.
@@ -61,4 +63,4 @@ RUN apk add --no-cache tzdata
 ENV TZ=America/Los_Angeles
 
 EXPOSE 80
-CMD ["./timelapse-queue", "--port", "80", "--port_ssl", "443", "--root", "/mnt/fsroot"]
+CMD ["./timelapse-queue", "--port", "80", "--port_ssl", "443", "--root", "/mnt/fsroot", "--state_dir", "/mnt/state"]

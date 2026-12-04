@@ -30,13 +30,40 @@ To download and run the timelapse-queue image:
 # The path must be absolute.
 TIMELAPSE_DIR=/home/jeff/
 
+# Directory where the persistent SQLite queue database (queue.db) is stored.
+STATE_DIR=/var/lib/timelapse-queue/
+
 docker run \
     -p 8080:80 \
     --mount type=bind,source=${TIMELAPSE_DIR?},target=/mnt/fsroot \
+    --mount type=bind,source=${STATE_DIR?},target=/mnt/state \
     jheidel/timelapse-queue
 ```
 
 Once it's running, navigate to http://localhost:8080.
+
+### Queue State & Persistence
+
+Queue state is persisted in a SQLite database (`queue.db`) stored under the
+directory passed to `--state_dir` (defaulting to `/mnt/state` in the Docker
+image; leave `--state_dir` empty when running the binary directly to keep state
+in memory only).
+
+Mount a persistent host directory or Docker volume to `/mnt/state` so queue
+history and pending jobs survive container restarts or upgrades:
+
+- **In-progress jobs on crash/restart**: Any job that was actively processing
+  when the server stopped or crashed is marked `interrupted` when the server
+  starts back up.
+- **Queued jobs**: Any jobs that were waiting in the `pending` state before the
+  restart automatically resume processing on startup.
+- **Retrying jobs**: Both `interrupted` and `failed` jobs can be re-queued via
+  the **Retry** button on the Queue page (or `POST /queue-retry?id=<id>`). Any
+  partial output `.mp4` left behind by an interrupted or failed run is
+  automatically cleaned up before retrying.
+
+Ensure the user running the container (e.g. `--user UID:GID`) has write
+permissions to the directory mounted at `/mnt/state`.
 
 TODO: provide some guidance for running this as a service.
 
