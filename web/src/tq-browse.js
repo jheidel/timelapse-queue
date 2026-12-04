@@ -42,10 +42,11 @@ export class Browse extends LitElement {
     super.connectedCallback();
     this.recentCommon = getRecentCommonDirectory();
     this.lastJob = getLastJobConfig();
-    this._loadDirectory(this.path);
+    const initialPath = this.path || window.tqDesktop?.initialPath || '';
+    this._loadDirectory(initialPath, { fallbackToRoot: Boolean(!this.path && window.tqDesktop?.initialPath) });
   }
 
-  async _loadDirectory(path, { isQuickJump = false } = {}) {
+  async _loadDirectory(path, { isQuickJump = false, fallbackToRoot = false } = {}) {
     const prevPath = this.path;
     this.loading = true;
     this.error = '';
@@ -54,6 +55,10 @@ export class Browse extends LitElement {
       this.path = path;
       this.response = resp;
     } catch (err) {
+      if (fallbackToRoot && path) {
+        await this._loadDirectory('');
+        return;
+      }
       if (isQuickJump) {
         this.path = prevPath;
         this.dispatchEvent(
@@ -68,6 +73,39 @@ export class Browse extends LitElement {
       }
     } finally {
       this.loading = false;
+    }
+  }
+
+  async _onPickFolder() {
+    if (!window.tqDesktop?.pickFolder) {
+      return;
+    }
+    try {
+      const result = await window.tqDesktop.pickFolder(this.path);
+      if (!result || result.canceled) {
+        return;
+      }
+      if (result.error) {
+        this.dispatchEvent(
+          new CustomEvent('toast', {
+            detail: result.error,
+            bubbles: true,
+            composed: true,
+          })
+        );
+        return;
+      }
+      if (typeof result.path === 'string') {
+        await this._loadDirectory(result.path);
+      }
+    } catch (err) {
+      this.dispatchEvent(
+        new CustomEvent('toast', {
+          detail: `Could not choose folder: ${err.message || err}`,
+          bubbles: true,
+          composed: true,
+        })
+      );
     }
   }
 
@@ -137,12 +175,53 @@ export class Browse extends LitElement {
       .breadcrumbs {
         display: flex;
         align-items: center;
+        justify-content: space-between;
         flex-wrap: wrap;
-        gap: 4px;
+        gap: 8px 12px;
         padding: 8px 12px;
         background-color: var(--md-sys-color-surface-container-low);
         border-radius: var(--tq-radius-md);
         margin-bottom: 16px;
+      }
+
+      .breadcrumb-trail {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .pick-folder-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border: 1px solid var(--md-sys-color-outline-variant);
+        border-radius: var(--tq-radius-pill);
+        background-color: var(--md-sys-color-surface-container-lowest);
+        color: var(--md-sys-color-primary);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background-color 120ms ease, border-color 120ms ease;
+      }
+
+      .pick-folder-btn:hover {
+        background-color: var(--md-sys-color-primary-container);
+        border-color: var(--md-sys-color-primary);
+      }
+
+      .pick-folder-btn:focus-visible {
+        outline: 2px solid var(--md-sys-color-primary);
+        outline-offset: 1px;
+      }
+
+      .pick-folder-btn tq-icon {
+        --tq-icon-size: 16px;
       }
 
       .crumb {
@@ -698,6 +777,9 @@ export class Browse extends LitElement {
   ];
 
   _rootLabel() {
+    if (this.response?.MultiDrive) {
+      return 'This PC';
+    }
     const raw = (this.response?.OpenPathPrefix || '').trim();
     if (!raw) {
       return 'Home';
@@ -841,22 +923,37 @@ export class Browse extends LitElement {
           ${parents.length > 0
             ? html`
                 <nav class="files parents breadcrumbs" aria-label="Current directory">
-                  ${parents.map((item, idx) => {
-                    const isHome = item.Name === '[top]';
-                    const isCurrent = idx === parents.length - 1;
-                    return html`
-                      ${idx > 0 ? html`<tq-icon class="crumb-sep" name="chevron_right"></tq-icon>` : ''}
-                      <button
-                        type="button"
-                        class="crumb ${isCurrent ? 'current' : ''}"
-                        aria-current="${isCurrent ? 'location' : 'false'}"
-                        @click="${() => this._onSelectDir(item.Path)}"
-                      >
-                        <tq-icon name="${isHome ? 'home' : 'folder'}"></tq-icon>
-                        <span>${isHome ? rootLabel : item.Name}</span>
-                      </button>
-                    `;
-                  })}
+                  <div class="breadcrumb-trail">
+                    ${parents.map((item, idx) => {
+                      const isHome = item.Name === '[top]';
+                      const isCurrent = idx === parents.length - 1;
+                      return html`
+                        ${idx > 0 ? html`<tq-icon class="crumb-sep" name="chevron_right"></tq-icon>` : ''}
+                        <button
+                          type="button"
+                          class="crumb ${isCurrent ? 'current' : ''}"
+                          aria-current="${isCurrent ? 'location' : 'false'}"
+                          @click="${() => this._onSelectDir(item.Path)}"
+                        >
+                          <tq-icon name="${isHome ? 'home' : 'folder'}"></tq-icon>
+                          <span>${isHome ? rootLabel : item.Name}</span>
+                        </button>
+                      `;
+                    })}
+                  </div>
+                  ${window.tqDesktop?.pickFolder
+                    ? html`
+                        <button
+                          type="button"
+                          class="pick-folder-btn"
+                          title="Choose a folder from your computer"
+                          @click="${this._onPickFolder}"
+                        >
+                          <tq-icon name="folder_open"></tq-icon>
+                          <span>Choose Folder…</span>
+                        </button>
+                      `
+                    : ''}
                 </nav>
               `
             : ''}

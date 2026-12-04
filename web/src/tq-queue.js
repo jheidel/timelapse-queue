@@ -256,8 +256,22 @@ export class Queue extends LitElement {
     });
   }
 
-  _onOpenClick(item) {
+  async _onOpenClick(item) {
     if (!item?.OutputSystemPath) {
+      return;
+    }
+    if (window.tqDesktop?.openPath) {
+      const label = item?.Config?.OutputName ? `${item.Config.OutputName}.mp4` : 'video';
+      try {
+        const err = await window.tqDesktop.openPath(item.OutputSystemPath);
+        if (err) {
+          this._toast(`Could not open ${label}: ${err}`);
+        } else {
+          this._toast(`Opening ${label}...`);
+        }
+      } catch (e) {
+        this._toast(`Could not open ${label}: ${e.message || e}`);
+      }
       return;
     }
     if (this._isOpenerReady()) {
@@ -265,6 +279,20 @@ export class Queue extends LitElement {
       return;
     }
     this._openSetupDialog(item);
+  }
+
+  async _onShowInFolder(item) {
+    if (!item?.OutputSystemPath || !window.tqDesktop?.showItemInFolder) {
+      return;
+    }
+    try {
+      const err = await window.tqDesktop.showItemInFolder(item.OutputSystemPath);
+      if (err) {
+        this._toast(`Could not reveal file: ${err}`);
+      }
+    } catch (e) {
+      this._toast(`Could not reveal file: ${e.message || e}`);
+    }
   }
 
   _openSetupDialog(item) {
@@ -1748,6 +1776,18 @@ export class Queue extends LitElement {
                           >
                             <tq-icon slot="start" name="library_add"></tq-icon>
                             <div slot="headline">New with Same Settings</div>
+                          </md-menu-item>
+                        `
+                      : ''}
+
+                    ${canOpen && window.tqDesktop?.showItemInFolder
+                      ? html`
+                          <md-menu-item
+                            class="show-in-folder-item"
+                            @click="${() => this._onShowInFolder(item)}"
+                          >
+                            <tq-icon slot="start" name="folder_open"></tq-icon>
+                            <div slot="headline">Show in Folder</div>
                           </md-menu-item>
                         `
                       : ''}

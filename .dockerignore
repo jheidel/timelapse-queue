@@ -10,3 +10,4 @@ timelapse-queue
 bindata.go
 web/node_modules
 web/build
+desktop

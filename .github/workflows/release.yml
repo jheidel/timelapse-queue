@@ -1,0 +1,265 @@
+name: Release Desktop Apps
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 2.1.0). Leave empty to use desktop/package.json version."
+        required: false
+        default: ""
+      draft:
+        description: "Create as draft GitHub Release (only used for manual runs)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      build_ts: ${{ steps.meta.outputs.build_ts }}
+      is_draft: ${{ steps.meta.outputs.is_draft }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          BUILD_TS=$(date +%s)
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VERSION="${TAG#v}"
+            IS_DRAFT="false"
+          else
+            INPUT_VER="${{ github.event.inputs.version }}"
+            if [ -n "$INPUT_VER" ]; then
+              VERSION="${INPUT_VER#v}"
+            else
+              VERSION=$(node -p "require('./desktop/package.json').version")
+            fi
+            TAG="v${VERSION}"
+            IS_DRAFT="${{ github.event.inputs.draft }}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_ts=${BUILD_TS}" >> "$GITHUB_OUTPUT"
+          echo "is_draft=${IS_DRAFT}" >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    name: Build Linux (x64)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          command -v yarn >/dev/null 2>&1 || npm install -g yarn
+          yarn install --frozen-lockfile || yarn install
+          yarn build
+
+      - name: Build statically-linked Go backend (musl + libjpeg.a)
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/src" -w /src golang:alpine sh -c '
+            apk add --no-cache gcc g++ musl-dev libjpeg-turbo-dev libjpeg-turbo-static git &&
+            go install github.com/go-bindata/go-bindata/...@latest &&
+            go install github.com/elazarl/go-bindata-assetfs/...@latest &&
+            go-bindata-assetfs web/build/default/... &&
+            mkdir -p desktop/bin &&
+            CGO_ENABLED=1 go build -buildvcs=false -ldflags "-s -w -X main.BuildTimestamp='"${{ needs.prepare.outputs.build_ts }}"' -linkmode external -extldflags -static" -o desktop/bin/timelapse-queue . &&
+            rm -f bindata.go
+          '
+          sudo chown "$(id -u):$(id -g)" desktop/bin/timelapse-queue
+          file desktop/bin/timelapse-queue
+          if ldd desktop/bin/timelapse-queue 2>&1 | grep -qiE "jpeg|libc\.so"; then
+            echo "ERROR: Expected a fully static Linux binary!"
+            ldd desktop/bin/timelapse-queue || true
+            exit 1
+          fi
+
+      - name: Package Electron app (AppImage + deb)
+        working-directory: desktop
+        run: |
+          npm install
+          npm version "${{ needs.prepare.outputs.version }}" --no-git-tag-version --allow-same-version
+          npm run dist:linux
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (arm64)
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native dependencies (jpeg-turbo)
+        run: brew install jpeg-turbo
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          command -v yarn >/dev/null 2>&1 || npm install -g yarn
+          yarn install --frozen-lockfile || yarn install
+          yarn build
+
+      - name: Build statically-linked Go backend (libjpeg.a)
+        run: |
+          go install github.com/go-bindata/go-bindata/...@latest
+          go install github.com/elazarl/go-bindata-assetfs/...@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go-bindata-assetfs web/build/default/...
+          JPEG_PREFIX="$(brew --prefix jpeg-turbo)"
+          mkdir -p /tmp/static-libjpeg desktop/bin
+          cp "${JPEG_PREFIX}/lib/libjpeg.a" /tmp/static-libjpeg/
+          CGO_ENABLED=1 \
+          CGO_CFLAGS="-I${JPEG_PREFIX}/include" \
+          CGO_LDFLAGS="-L/tmp/static-libjpeg" \
+          go build -ldflags "-s -w -X main.BuildTimestamp=${{ needs.prepare.outputs.build_ts }}" -o desktop/bin/timelapse-queue .
+          otool -L desktop/bin/timelapse-queue
+          if otool -L desktop/bin/timelapse-queue | grep -qi jpeg; then
+            echo "ERROR: libjpeg was linked dynamically instead of statically!"
+            exit 1
+          fi
+
+      - name: Package Electron app (DMG + ZIP)
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm install
+          npm version "${{ needs.prepare.outputs.version }}" --no-git-tag-version --allow-same-version
+          npm run dist:mac
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSYS2 (MinGW64 + libjpeg-turbo)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-libjpeg-turbo
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build web frontend
+        working-directory: web
+        shell: bash
+        run: |
+          command -v yarn >/dev/null 2>&1 || npm install -g yarn
+          yarn install --frozen-lockfile || yarn install
+          yarn build
+
+      - name: Build statically-linked Go backend (libjpeg.a)
+        shell: msys2 {0}
+        run: |
+          export PATH="/mingw64/bin:$PATH"
+          go install github.com/go-bindata/go-bindata/...@latest
+          go install github.com/elazarl/go-bindata-assetfs/...@latest
+          GOPATH_BIN="$(cygpath -u "$(go env GOPATH)")/bin"
+          export PATH="${GOPATH_BIN}:$PATH"
+          go-bindata-assetfs web/build/default/...
+          mkdir -p /tmp/static-libjpeg desktop/bin
+          cp /mingw64/lib/libjpeg.a /tmp/static-libjpeg/
+          MINGW_INC="$(cygpath -m /mingw64/include)"
+          STATIC_DIR="$(cygpath -m /tmp/static-libjpeg)"
+          CGO_ENABLED=1 \
+          CGO_CFLAGS="-I${MINGW_INC}" \
+          CGO_LDFLAGS="-L${STATIC_DIR} -static-libgcc -static-libstdc++" \
+          go build -ldflags "-s -w -X main.BuildTimestamp=${{ needs.prepare.outputs.build_ts }}" -o desktop/bin/timelapse-queue.exe .
+          objdump -p desktop/bin/timelapse-queue.exe | grep "DLL Name:"
+          if objdump -p desktop/bin/timelapse-queue.exe | grep -qi "libjpeg"; then
+            echo "ERROR: libjpeg was linked dynamically instead of statically!"
+            exit 1
+          fi
+
+      - name: Package Electron app (NSIS installer + portable)
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm install
+          npm version "${{ needs.prepare.outputs.version }}" --no-git-tag-version --allow-same-version
+          npm run dist:win
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            desktop/dist/*.exe
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [prepare, build-linux, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Timelapse Queue ${{ needs.prepare.outputs.tag }}
+          draft: ${{ needs.prepare.outputs.is_draft == 'true' }}
+          generate_release_notes: true
+          files: release-assets/*

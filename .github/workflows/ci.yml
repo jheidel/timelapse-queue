@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+jobs:
+  test-and-build:
+    name: Go, Web, and Desktop Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native dependencies (libjpeg-turbo)
+        run: sudo apt-get update && sudo apt-get install -y libjpeg-turbo8-dev
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check Go formatting
+        run: |
+          unformatted=$(gofmt -l main.go engine/ filebrowse/ process/ util/ testing/)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run Go vet and race tests
+        run: |
+          go vet ./engine/... ./filebrowse/... ./process/... ./util/...
+          go test -v -count=1 -race ./engine/... ./filebrowse/... ./process/...
+          go test -c -o /dev/null ./testing
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          yarn install --frozen-lockfile || yarn install
+          yarn build
+
+      - name: Verify embedded Go binary build
+        run: |
+          go install github.com/go-bindata/go-bindata/...@latest
+          go install github.com/elazarl/go-bindata-assetfs/...@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go-bindata-assetfs web/build/default/...
+          go build -ldflags "-X main.BuildTimestamp=$(date +%s)" -o timelapse-queue .
+
+      - name: Verify desktop wrapper syntax and tests
+        working-directory: desktop
+        run: |
+          node --check main.js
+          node --check preload.js
+          node --check paths.js
+          node test/paths.test.js

@@ -1,29 +1,44 @@
 # Timelapse Queue
 
+[![CI](https://github.com/jheidel/timelapse-queue/actions/workflows/ci.yml/badge.svg)](https://github.com/jheidel/timelapse-queue/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/jheidel/timelapse-queue?label=desktop%20release)](https://github.com/jheidel/timelapse-queue/releases/latest)
 [![Build Status](https://app.travis-ci.com/jheidel/timelapse-queue.svg?branch=master)](https://app.travis-ci.com/jheidel/timelapse-queue)
 
-A web frontend [FFmpeg](https://ffmpeg.org/) wrapper for easy, user-friendly
-generation of timelapses from image sequences.
+A user-friendly [FFmpeg](https://ffmpeg.org/) frontend for generating timelapses from image sequences, available both as a **local desktop app** (Windows, macOS, Linux) and as a **self-hosted Docker web server**.
 
-Output files are 1080p MP4 files intended to work with Adobe Premiere for
-further editing.
+Output files are 1080p/4K MP4 files intended to work cleanly with editors like Adobe Premiere.
 
-This web frontend is well-suited to run on an on-site server. In my configuration,
-it runs on a local machine that also hosts a NAS. A network client can then process
-timelapses directly on the NAS.
+Run it locally on your own computer via the desktop app, or run it in Docker on an on-site NAS server so any network client can queue timelapses directly on shared storage.
 
 This project is used for the [HikeArt YouTube Channel](https://youtube.com/hikeart).
 
 ## Getting Started
 
-The easiest way to start using this project is by installing the public Docker
-image. The image is automatically built from this repository using
-[Travis CI](https://travis-ci.com/jheidel/timelapse-queue).
+### Desktop App (Recommended for Most Users)
 
-If you're not familiar with running a Docker container see:
-https://docs.docker.com/get-started/
+The easiest way to use Timelapse Queue on your own computer is the standalone desktop app for **Windows, macOS, and Linux**. It bundles FFmpeg automatically, browses your local files directly, and requires no Docker or command-line setup.
 
-To download and run the timelapse-queue image:
+1. Go to the **[GitHub Releases](https://github.com/jheidel/timelapse-queue/releases/latest)** page and download the installer for your system:
+   - **Windows (x64):** `TimelapseQueue-...-win-x64.exe` (installer) or `TimelapseQueue-...-win-x64-portable.exe` (no install needed)
+   - **macOS (Apple Silicon):** `TimelapseQueue-...-macos-arm64.dmg` (drag to Applications) or `.zip`
+   - **Linux (x64):** `TimelapseQueue-...-linux-x86_64.AppImage` (make executable and run) or `TimelapseQueue-...-linux-amd64.deb`
+2. Open **Timelapse Queue** — it starts in your home folder and includes a **Choose Folder…** button to jump to any local folder, SD card, or mounted drive.
+3. Add one or more image sequences, configure your settings, and queue your renders.
+
+What makes the desktop app convenient:
+- **Zero setup:** FFmpeg is bundled inside the app.
+- **Background tray processing:** Closing the window minimizes Timelapse Queue to your system tray (menu bar on macOS) so queued timelapses keep rendering in the background, with live progress in the tray menu and desktop notifications when renders finish.
+- **One-click video opening:** Finished `.mp4` files open directly in your default video player (plus **Show in Folder** in the row `⋮` menu).
+
+> **First-run note (unsigned builds):** Desktop installers are currently unsigned.
+> - **Windows:** If SmartScreen appears, click **More info → Run anyway**.
+> - **macOS:** Right-click the app in Applications and choose **Open** (or run `xattr -cr "/Applications/Timelapse Queue.app"` once in Terminal).
+
+### Docker Server (Advanced: NAS & Offloading Heavyweight Rendering)
+
+For more advanced setups, Timelapse Queue also runs as a self-hosted Docker web server. This is ideal if you store photos on a **NAS** or want to **offload heavyweight 4K/stacking timelapse renders onto a separate, faster machine** while queuing jobs from any browser on your network.
+
+If you're new to Docker, see [Docker Getting Started](https://docs.docker.com/get-started/). To run the public Docker image:
 
 ```shell
 # Point this at a directory containing timelapses you wish to process.
@@ -157,6 +172,27 @@ docker build -t timelapse-queue .
 Also available on Docker Hub:
 
 https://hub.docker.com/r/jheidel/timelapse-queue/
+
+### Building the Electron Desktop App Locally
+
+The Electron desktop app in `desktop/` wraps the exact same Go binary (with the web frontend embedded) and bundles FFmpeg via `ffmpeg-static`:
+
+```shell
+# 1. Build the embedded Go binary (outputs ./timelapse-queue)
+make build
+
+# 2. Copy the binary into desktop/bin/ and install Electron dependencies
+mkdir -p desktop/bin
+cp timelapse-queue desktop/bin/
+cd desktop
+npm install
+
+# 3. Run locally or build distributable packages in desktop/dist/
+npm start
+npm run dist
+```
+
+Automated cross-platform desktop builds are published to [GitHub Releases](https://github.com/jheidel/timelapse-queue/releases) via GitHub Actions whenever a `v*` tag (such as `v2.1.0`) is pushed or triggered manually.
 
 ## Project Status
 

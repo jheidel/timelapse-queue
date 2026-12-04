@@ -52,12 +52,16 @@ export function sanitizeFilenameBase(raw) {
  * falling back to the timelapse sequence filename or "timelapse" when images live at root.
  */
 export function directoryBaseName(outputPath, fallbackPath = '') {
+  const isDriveRoot = (seg) => /^[A-Za-z]:$/.test(seg);
   const norm = String(outputPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   if (norm) {
     const segments = norm.split('/').filter(Boolean);
-    const leaf = sanitizeFilenameBase(segments[segments.length - 1]);
-    if (leaf) {
-      return leaf;
+    const rawLeaf = segments[segments.length - 1] || '';
+    if (rawLeaf && !isDriveRoot(rawLeaf)) {
+      const leaf = sanitizeFilenameBase(rawLeaf);
+      if (leaf) {
+        return leaf;
+      }
     }
   }
   const firstPart = String(fallbackPath || '').split(',')[0].replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
@@ -65,9 +69,12 @@ export function directoryBaseName(outputPath, fallbackPath = '') {
     const parts = firstPart.split('/').filter(Boolean);
     // If fallbackPath has a parent folder (e.g. "01/G0011473.JPG"), use that folder name immediately.
     if (parts.length >= 2) {
-      const parentLeaf = sanitizeFilenameBase(parts[parts.length - 2]);
-      if (parentLeaf) {
-        return parentLeaf;
+      const rawParent = parts[parts.length - 2] || '';
+      if (rawParent && !isDriveRoot(rawParent)) {
+        const parentLeaf = sanitizeFilenameBase(rawParent);
+        if (parentLeaf) {
+          return parentLeaf;
+        }
       }
     }
     const file = parts[parts.length - 1] || '';

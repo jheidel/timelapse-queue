@@ -69,6 +69,7 @@ type convertFunc func(ctx context.Context, config Config, timelapse filebrowse.I
 type JobQueue struct {
 	Queue          []*Job
 	OpenPathPrefix string `json:",omitempty"`
+	LocalFS        bool   `json:"-"`
 
 	jobIDgen int
 
@@ -235,9 +236,8 @@ func (q *JobQueue) deleteJobFiles(ID int) error {
 			mp4Path = j.Timelapse.GetOutputFullPath(mp4Name)
 			logPath = j.Timelapse.GetOutputFullPath(logName)
 		} else if q.browser != nil && j.ImagePath != "" {
-			relDir := filepath.FromSlash(jobOutputDirRel(j))
-			mp4Path = filepath.Join(q.browser.Root, relDir, mp4Name)
-			logPath = filepath.Join(q.browser.Root, relDir, logName)
+			mp4Path = q.browser.ResolveOutputPath(j.ImagePath, mp4Name)
+			logPath = q.browser.ResolveOutputPath(j.ImagePath, logName)
 		} else {
 			return fmt.Errorf("unable to resolve output path for job %v", ID)
 		}
@@ -245,9 +245,15 @@ func (q *JobQueue) deleteJobFiles(ID int) error {
 		if !strings.HasSuffix(strings.ToLower(mp4Path), ".mp4") || !strings.HasSuffix(strings.ToLower(logPath), ".mp4.log") {
 			return fmt.Errorf("refusing to delete unexpected output paths for job %v", ID)
 		}
-		if q.browser != nil && q.browser.Root != "" {
-			if !isPathWithinRoot(q.browser.Root, mp4Path) || !isPathWithinRoot(q.browser.Root, logPath) {
-				return fmt.Errorf("refusing to delete files outside media root for job %v", ID)
+		if q.browser != nil {
+			if q.browser.MultiDrive {
+				if !filepath.IsAbs(mp4Path) || !filepath.IsAbs(logPath) {
+					return fmt.Errorf("refusing to delete non-absolute paths for job %v", ID)
+				}
+			} else if q.browser.Root != "" {
+				if !isPathWithinRoot(q.browser.Root, mp4Path) || !isPathWithinRoot(q.browser.Root, logPath) {
+					return fmt.Errorf("refusing to delete files outside media root for job %v", ID)
+				}
 			}
 		}
 
@@ -477,8 +483,16 @@ func (q *JobQueue) toJSON() *jsonResp {
 		}
 		j.ExpectedFrames = j.Config.GetExpectedFrames()
 		j.OutputSystemPath = ""
-		if q.OpenPathPrefix != "" && j.State == StateDone && !j.Config.GetConvertOptions().RenameOnly {
-			j.OutputSystemPath = FormatSystemPath(q.OpenPathPrefix, jobOutputDirRel(j), j.Config.GetFilename())
+		if j.State == StateDone && !j.Config.GetConvertOptions().RenameOnly {
+			if q.LocalFS && q.browser != nil {
+				if j.Timelapse != nil {
+					j.OutputSystemPath = j.Timelapse.GetOutputFullPath(j.Config.GetFilename())
+				} else if j.ImagePath != "" {
+					j.OutputSystemPath = q.browser.ResolveOutputPath(j.ImagePath, j.Config.GetFilename())
+				}
+			} else if q.OpenPathPrefix != "" {
+				j.OutputSystemPath = FormatSystemPath(q.OpenPathPrefix, jobOutputDirRel(j), j.Config.GetFilename())
+			}
 		}
 	}
 
@@ -549,6 +563,33 @@ func (q *JobQueue) Loop(ctx context.Context) {
 			c <- q.toJSON()
 		case <-exitc:
 			log.Info("job queue stopping")
+			if q.current != nil {
+				if q.current.cancelf != nil {
+					q.current.cancelf()
+					q.current.cancelf = nil
+				}
+				deadline := time.NewTimer(4 * time.Second)
+				defer deadline.Stop()
+			waitLoop:
+				for q.jobdonec != nil {
+					select {
+					case _, ok := <-q.jobprogressc:
+						if !ok {
+							q.jobprogressc = nil
+						}
+					case <-q.jobdonec:
+						q.jobdonec = nil
+						break waitLoop
+					case <-deadline.C:
+						log.Warn("Timed out waiting for active job to stop during shutdown")
+						break waitLoop
+					}
+				}
+				q.current.State = StateInterrupted
+				q.current.stop = time.Now()
+				q.persistJob(q.current)
+				q.current = nil
+			}
 			return
 		}
 	}

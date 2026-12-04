@@ -223,13 +223,14 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 
 		// Prefix output with logging level.
 		"-loglevel", "level+info",
-		// Write progress in a more parseable format to stdout.
-		"-progress", "/dev/stdout",
+		// Write progress in a parseable format to stdout (pipe:1 works on Unix and Windows).
+		"-progress", "pipe:1",
 
 		timelapse.GetOutputFullPath(config.GetFilename()),
 	}...)
 
 	cmd := exec.Command(util.LocateFFmpegOrDie(), args...)
+	configureFFmpegCmd(cmd)
 	r, err := cmd.StderrPipe()
 	if err != nil {
 		return err
@@ -277,7 +278,12 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 				log.Errorf("Failed to convert frame number %s to int", m[1])
 				continue
 			}
-			progress <- 100 * i / config.GetExpectedFrames()
+			pct := 100 * i / config.GetExpectedFrames()
+			select {
+			case progress <- pct:
+			case <-ctx.Done():
+				return
+			}
 			watchdog.Reset(watchdogDuration) // pet
 		}
 	}()
@@ -369,7 +375,7 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 			donec = nil
 			log.Warnf("Context cancel (%v), aborting FFmpeg", ctx.Err())
 			logger.Warnf("Context cancel (%v), aborting FFmpeg", ctx.Err())
-			if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			if err := interruptFFmpegCmd(cmd); err != nil {
 				log.Infof("Failed to signal FFmpeg for context cancel: %v", err)
 				return err
 			}

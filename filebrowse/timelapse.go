@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -100,9 +99,7 @@ func (t *Timelapse) View() *TimelapseView {
 
 // GetOutputFullPath returns a path that can be used for file output with the given basename.
 func (t *Timelapse) GetOutputFullPath(base string) string {
-	parent, _ := filepath.Split(t.Path)
-	rel := filepath.Join(parent, base)
-	return filepath.Join(t.browser.Root, rel)
+	return t.browser.ResolveOutputPath(t.Path, base)
 }
 
 func (t *Timelapse) ImageCount() int {

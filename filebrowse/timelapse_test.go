@@ -191,3 +191,53 @@ func TestIsWithinRoot(t *testing.T) {
 		t.Fatal("child of / should be allowed when root is /")
 	}
 }
+
+func TestParseDriveAPIPath(t *testing.T) {
+	tests := []struct {
+		in      string
+		drive   string
+		parts   []string
+		wantOK  bool
+		wantAPI string
+	}{
+		{"C:", "C", nil, true, "C:"},
+		{"c:/", "C", nil, true, "C:"},
+		{`d:\Users\jeff\01`, "D", []string{"Users", "jeff", "01"}, true, "D:/Users/jeff/01"},
+		{"Z:/trips/2026/", "Z", []string{"trips", "2026"}, true, "Z:/trips/2026"},
+		{"C:/Users/../Windows", "", nil, false, ""},
+		{"relative/path", "", nil, false, ""},
+		{"1:/bad", "", nil, false, ""},
+		{"C:bad", "", nil, false, ""},
+	}
+	for _, tc := range tests {
+		drv, parts, ok := parseDriveAPIPath(tc.in)
+		if ok != tc.wantOK {
+			t.Errorf("parseDriveAPIPath(%q) ok = %v, want %v", tc.in, ok, tc.wantOK)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if drv != tc.drive {
+			t.Errorf("parseDriveAPIPath(%q) drive = %q, want %q", tc.in, drv, tc.drive)
+		}
+		if gotAPI := formatDriveAPIPath(drv, parts); gotAPI != tc.wantAPI {
+			t.Errorf("formatDriveAPIPath(%q) = %q, want %q", tc.in, gotAPI, tc.wantAPI)
+		}
+	}
+}
+
+func TestResolveOutputPath(t *testing.T) {
+	fb := NewFileBrowser("/mnt/fsroot")
+	got := fb.ResolveOutputPath("trips/01/G0010001.JPG", "01.mp4")
+	want := filepath.Join("/mnt/fsroot", "trips", "01", "01.mp4")
+	if got != want {
+		t.Fatalf("ResolveOutputPath standard = %q, want %q", got, want)
+	}
+
+	gotDir := fb.ResolveOutputPath("01/G0010001.JPG", "")
+	wantDir := filepath.Join("/mnt/fsroot", "01")
+	if gotDir != wantDir {
+		t.Fatalf("ResolveOutputPath dir = %q, want %q", gotDir, wantDir)
+	}
+}

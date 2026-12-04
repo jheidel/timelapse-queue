@@ -69,6 +69,14 @@ export class TimelapseQueueApp extends LitElement {
 
     this._refreshQueueBadge();
     this._queueBadgeTimer = setInterval(() => this._refreshQueueBadge(), 5000);
+
+    if (window.tqDesktop?.onNavigate) {
+      this._unsubDesktopNav = window.tqDesktop.onNavigate((page) => {
+        if (page) {
+          this._navTo(page);
+        }
+      });
+    }
   }
 
   disconnectedCallback() {
@@ -83,6 +91,10 @@ export class TimelapseQueueApp extends LitElement {
     }
     if (this._queueBadgeTimer) {
       clearInterval(this._queueBadgeTimer);
+    }
+    if (this._unsubDesktopNav) {
+      this._unsubDesktopNav();
+      this._unsubDesktopNav = null;
     }
   }
 
@@ -433,6 +445,9 @@ export class TimelapseQueueApp extends LitElement {
                   <div class="drawer-footer-label">Last Software Update</div>
                   <div>${this.buildTimestamp}</div>
                 `
+              : ''}
+            ${window.tqDesktop?.version
+              ? html`<div style="margin-top: 2px;">Desktop v${window.tqDesktop.version}</div>`
               : ''}
             <a
               class="drawer-footer-link"
