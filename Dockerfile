@@ -4,7 +4,7 @@
 
 FROM alpine AS builder-web
 WORKDIR /web/
-RUN apk add --no-cache nodejs yarn git
+RUN apk add --no-cache nodejs yarn
 
 # Install web dependencies in a separate cached layer so source edits don't
 # trigger a full dependency reinstall.

@@ -1,0 +1,111 @@
+@import '@fontsource/roboto/latin-400.css';
+@import '@fontsource/roboto/latin-500.css';
+@import '@fontsource/roboto/latin-700.css';
+
+:root {
+  /* Material Design 3 Typography */
+  --md-ref-typeface-brand: 'Roboto', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --md-ref-typeface-plain: 'Roboto', system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  /* Material Design 3 Color System — Calm Slate-Blue Baseline */
+  --md-sys-color-primary: #1a5fb4;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #d6e3ff;
+  --md-sys-color-on-primary-container: #001b3e;
+
+  --md-sys-color-secondary: #555f71;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #d9e3f8;
+  --md-sys-color-on-secondary-container: #121c2b;
+
+  --md-sys-color-tertiary: #6e5676;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #f7d8ff;
+  --md-sys-color-on-tertiary-container: #271430;
+
+  --md-sys-color-error: #ba1a1a;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #ffdad6;
+  --md-sys-color-on-error-container: #410002;
+
+  --md-sys-color-background: #f8f9fc;
+  --md-sys-color-on-background: #1a1c1e;
+
+  --md-sys-color-surface: #f8f9fc;
+  --md-sys-color-surface-dim: #d8dae0;
+  --md-sys-color-surface-bright: #f8f9fc;
+  --md-sys-color-surface-container-lowest: #ffffff;
+  --md-sys-color-surface-container-low: #f2f4f8;
+  --md-sys-color-surface-container: #eceff5;
+  --md-sys-color-surface-container-high: #e6e9f0;
+  --md-sys-color-surface-container-highest: #e0e3eb;
+
+  --md-sys-color-on-surface: #1a1c1e;
+  --md-sys-color-on-surface-variant: #44474e;
+  --md-sys-color-outline: #74777f;
+  --md-sys-color-outline-variant: #c4c6d0;
+
+  --md-sys-color-inverse-surface: #2f3033;
+  --md-sys-color-inverse-on-surface: #f1f0f4;
+  --md-sys-color-inverse-primary: #a9c7ff;
+  --md-sys-color-scrim: rgba(0, 0, 0, 0.36);
+
+  /* Semantic Queue Status Tones (M3 tonal containers) */
+  --tq-status-done-bg: #dff3e4;
+  --tq-status-done-fg: #14532d;
+  --tq-status-done-accent: #1e7e45;
+
+  --tq-status-active-bg: #d8e7ff;
+  --tq-status-active-fg: #0d3b7a;
+  --tq-status-active-accent: #1a5fb4;
+
+  --tq-status-pending-bg: #eaecef;
+  --tq-status-pending-fg: #44474e;
+  --tq-status-pending-accent: #74777f;
+
+  --tq-status-interrupted-bg: #fdecc8;
+  --tq-status-interrupted-fg: #7a4100;
+  --tq-status-interrupted-accent: #c47600;
+
+  --tq-status-failed-bg: #ffdad6;
+  --tq-status-failed-fg: #8c1d18;
+  --tq-status-failed-accent: #ba1a1a;
+
+  /* M3 Shape Scale */
+  --tq-radius-sm: 8px;
+  --tq-radius-md: 12px;
+  --tq-radius-lg: 16px;
+  --tq-radius-pill: 9999px;
+
+  /* Material Web Component Refinements */
+  --md-outlined-text-field-container-shape: 8px;
+  --md-outlined-select-text-field-container-shape: 8px;
+  --md-menu-container-color: var(--md-sys-color-surface-container-lowest);
+  --md-menu-container-shape: 8px;
+  --md-menu-item-container-color: transparent;
+  --md-menu-item-selected-container-color: #ebf2ff;
+  --md-menu-item-selected-label-text-color: var(--md-sys-color-primary);
+  --md-filled-button-container-shape: 9999px;
+  --md-filled-tonal-button-container-shape: 9999px;
+  --md-outlined-button-container-shape: 9999px;
+  --md-text-button-container-shape: 9999px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background-color: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--md-ref-typeface-plain);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}

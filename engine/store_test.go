@@ -254,3 +254,80 @@ func TestRetryFailedAndRemovePersistence(t *testing.T) {
 		t.Fatalf("expected 0 jobs after remove+restart, got %d", len(q2.Queue))
 	}
 }
+
+func TestRemoveFinishedJobs(t *testing.T) {
+	fb, tlPath := setupTestMedia(t)
+	dbPath := filepath.Join(t.TempDir(), "queue.db")
+
+	store, err := OpenJobStore(dbPath)
+	if err != nil {
+		t.Fatalf("OpenJobStore: %v", err)
+	}
+	q, err := NewJobQueueWithStore(store, fb)
+	if err != nil {
+		t.Fatalf("NewJobQueueWithStore: %v", err)
+	}
+
+	q.convertFn = func(ctx context.Context, cfg Config, tl filebrowse.ITimelapse, progress chan<- int) error {
+		defer close(progress)
+		if strings.HasPrefix(cfg.GetFilename(), "fail") {
+			return errors.New("intentional failure")
+		}
+		progress <- 100
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go q.Loop(ctx)
+
+	tl, _ := fb.GetTimelapse(tlPath)
+	q.AddJob(testConfig(tlPath, "ok1"), tl)
+	q.AddJob(testConfig(tlPath, "fail1"), tl)
+	q.AddJob(testConfig(tlPath, "ok2"), tl)
+	waitForState(t, q, 1, StateDone)
+	waitForState(t, q, 2, StateFailed)
+	waitForState(t, q, 3, StateDone)
+
+	// Verify timestamps are serialized in /queue JSON.
+	qRec := httptest.NewRecorder()
+	q.ServeHTTP(qRec, httptest.NewRequest(http.MethodGet, "/queue", nil))
+	var qResp struct {
+		Queue []struct {
+			ID          int
+			CreatedAt   time.Time
+			StartedAt   *time.Time
+			CompletedAt *time.Time
+		}
+	}
+	if err := json.Unmarshal(qRec.Body.Bytes(), &qResp); err != nil {
+		t.Fatalf("unmarshal queue timestamps: %v", err)
+	}
+	for _, j := range qResp.Queue {
+		if j.CreatedAt.IsZero() || j.StartedAt == nil || j.CompletedAt == nil {
+			t.Fatalf("expected non-zero timestamps for job %d, got %+v", j.ID, j)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/queue-remove-finished", nil)
+	rec := httptest.NewRecorder()
+	q.ServeRemoveFinished(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ServeRemoveFinished status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	cancel()
+	store.Close()
+
+	store2, err := OpenJobStore(dbPath)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer store2.Close()
+	q2, err := NewJobQueueWithStore(store2, fb)
+	if err != nil {
+		t.Fatalf("reopen queue: %v", err)
+	}
+	if len(q2.Queue) != 1 || q2.Queue[0].ID != 2 || q2.Queue[0].State != StateFailed {
+		t.Fatalf("expected only failed job 2 to remain, got %+v", q2.Queue)
+	}
+}

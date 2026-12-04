@@ -61,6 +61,9 @@ history and pending jobs survive container restarts or upgrades:
   the **Retry** button on the Queue page (or `POST /queue-retry?id=<id>`). Any
   partial output `.mp4` left behind by an interrupted or failed run is
   automatically cleaned up before retrying.
+- **Clearing finished jobs**: Completed jobs can be cleared in one click via
+  **Remove Finished** on the Queue page (or `POST /queue-remove-finished`).
+  Removing jobs from the queue does not delete any source or output files.
 
 Ensure the user running the container (e.g. `--user UID:GID`) has write
 permissions to the directory mounted at `/mnt/state`.
@@ -69,7 +72,8 @@ TODO: provide some guidance for running this as a service.
 
 ## Software Overview
 
-Timelapses are configured via a web application, written using [Polymer 3](https://www.polymer-project.org/).
+Timelapses are configured via a web application written using [Lit](https://lit.dev/)
+and [Material Web](https://material-web.dev/) (Material Design 3).
 
 The backend is a monolithic [Go](https://golang.org) binary which is
 responsible for serving the web frontend as well as processing the timelapses.

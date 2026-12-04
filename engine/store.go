@@ -95,6 +95,9 @@ func jobToRecord(j *Job) (*JobRecord, error) {
 		TimelapseName: j.TimelapseName,
 		ConfigJSON:    string(cfgBytes),
 	}
+	if !j.CreatedAt.IsZero() {
+		rec.CreatedAt = j.CreatedAt
+	}
 	if !j.start.IsZero() {
 		t := j.start
 		rec.StartTime = &t
@@ -117,6 +120,7 @@ func (s *JobStore) Create(j *Job) error {
 		return err
 	}
 	j.ID = int(rec.ID)
+	j.CreatedAt = rec.CreatedAt
 	return nil
 }
 
@@ -143,6 +147,12 @@ func (s *JobStore) Save(j *Job) error {
 // Delete removes a job record from SQLite.
 func (s *JobStore) Delete(id int) error {
 	return s.db.Delete(&JobRecord{}, id).Error
+}
+
+// DeleteByState removes all job records matching the given state from SQLite.
+func (s *JobStore) DeleteByState(state jobState) (int64, error) {
+	res := s.db.Where("state = ?", string(state)).Delete(&JobRecord{})
+	return res.RowsAffected, res.Error
 }
 
 // MarkActiveInterrupted transitions any jobs that were active or cancelling
@@ -194,6 +204,7 @@ func recordToJob(rec JobRecord, browser *filebrowse.FileBrowser) (*Job, error) {
 		ImagePath:     rec.ImagePath,
 		TimelapseName: rec.TimelapseName,
 		Config:        cfg,
+		CreatedAt:     rec.CreatedAt,
 	}
 	if rec.StartTime != nil {
 		j.start = *rec.StartTime

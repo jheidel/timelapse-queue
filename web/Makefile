@@ -6,7 +6,7 @@ deps:
 	yarn install
 
 build:
-	polymer build
+	yarn build
 
 clean:
 	rm -r -f build

@@ -46,6 +46,11 @@ type Job struct {
 	// Number of images expected in the job, updated as part of the JSON serialization.
 	ExpectedFrames int
 
+	// Timestamps exposed in JSON for queue UI display and sorting.
+	CreatedAt   time.Time
+	StartedAt   *time.Time `json:",omitempty"`
+	CompletedAt *time.Time `json:",omitempty"`
+
 	start time.Time
 	stop  time.Time
 
@@ -68,22 +73,24 @@ type JobQueue struct {
 	jobdonec     chan error
 	jobprogressc chan int
 
-	serialc chan chan *jsonResp
-	addc    chan *Job
-	cancelc chan *jobOp
-	removec chan *jobOp
-	retryc  chan *jobOp
+	serialc         chan chan *jsonResp
+	addc            chan *Job
+	cancelc         chan *jobOp
+	removec         chan *jobOp
+	retryc          chan *jobOp
+	removeFinishedc chan chan error
 }
 
 func NewJobQueue() *JobQueue {
 	return &JobQueue{
-		Queue:     []*Job{},
-		convertFn: Convert,
-		serialc:   make(chan chan *jsonResp),
-		addc:      make(chan *Job),
-		cancelc:   make(chan *jobOp),
-		removec:   make(chan *jobOp),
-		retryc:    make(chan *jobOp),
+		Queue:           []*Job{},
+		convertFn:       Convert,
+		serialc:         make(chan chan *jsonResp),
+		addc:            make(chan *Job),
+		cancelc:         make(chan *jobOp),
+		removec:         make(chan *jobOp),
+		retryc:          make(chan *jobOp),
+		removeFinishedc: make(chan chan error),
 	}
 }
 
@@ -177,6 +184,22 @@ func (q *JobQueue) removeJob(ID int) error {
 		}
 	}
 	return fmt.Errorf("job %v not found in queue", ID)
+}
+
+func (q *JobQueue) removeFinishedJobs() error {
+	if q.store != nil {
+		if _, err := q.store.DeleteByState(StateDone); err != nil {
+			return fmt.Errorf("delete finished jobs from store: %w", err)
+		}
+	}
+	remaining := q.Queue[:0]
+	for _, j := range q.Queue {
+		if j.State != StateDone {
+			remaining = append(remaining, j)
+		}
+	}
+	q.Queue = remaining
+	return nil
 }
 
 func (q *JobQueue) cancelJob(ID int) error {
@@ -324,6 +347,7 @@ func (q *JobQueue) AddJob(config Config, t filebrowse.ITimelapse) {
 		ImagePath:     t.ImagePath(),
 		TimelapseName: t.TimelapseName(),
 		Config:        config,
+		CreatedAt:     time.Now(),
 	}
 	q.addc <- j
 }
@@ -333,12 +357,21 @@ func (q *JobQueue) toJSON() *jsonResp {
 	for _, j := range q.Queue {
 		if j.start.IsZero() {
 			j.ElapsedString = ""
+			j.StartedAt = nil
 		} else {
+			startCopy := j.start
+			j.StartedAt = &startCopy
 			end := now
 			if !j.stop.IsZero() {
 				end = j.stop
 			}
 			j.ElapsedString = end.Sub(j.start).Truncate(time.Second).String()
+		}
+		if j.stop.IsZero() {
+			j.CompletedAt = nil
+		} else {
+			stopCopy := j.stop
+			j.CompletedAt = &stopCopy
 		}
 		j.ExpectedFrames = j.Config.GetExpectedFrames()
 	}
@@ -387,6 +420,9 @@ func (q *JobQueue) Loop(ctx context.Context) {
 			log.Infof("retry job %d", t.ID)
 			err := q.retryJob(ctx, t.ID)
 			t.Errc <- err
+		case errc := <-q.removeFinishedc:
+			log.Info("remove all finished jobs")
+			errc <- q.removeFinishedJobs()
 		case err := <-q.jobdonec:
 			q.markJobDone(err)
 			q.maybeStartNext(ctx)
@@ -462,4 +498,17 @@ func (q *JobQueue) ServeRemove(w http.ResponseWriter, r *http.Request) {
 
 func (q *JobQueue) ServeRetry(w http.ResponseWriter, r *http.Request) {
 	q.handlePostJobOp(w, r, q.retryc)
+}
+
+func (q *JobQueue) ServeRemoveFinished(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "Requires POST", http.StatusBadRequest)
+		return
+	}
+	errc := make(chan error)
+	q.removeFinishedc <- errc
+	if err := <-errc; err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 }

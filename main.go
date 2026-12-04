@@ -105,6 +105,7 @@ func main() {
 		http.Handle("/queue", jq)
 		http.HandleFunc("/queue-cancel", jq.ServeCancel)
 		http.HandleFunc("/queue-remove", jq.ServeRemove)
+		http.HandleFunc("/queue-remove-finished", jq.ServeRemoveFinished)
 		http.HandleFunc("/queue-retry", jq.ServeRetry)
 		http.HandleFunc("/profiles", engine.ServeProfiles)
 		http.Handle("/metrics", promhttp.Handler())

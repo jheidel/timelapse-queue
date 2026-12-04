@@ -47,15 +47,15 @@ func TestIntegration(t *testing.T) {
 	ctx, cancel := chromedp.NewContext(allocCtx, chromedp.WithLogf(log.Printf))
 	defer cancel()
 
-	first_folder := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("div.files.dirs > div:nth-child(1) > paper-button")`
+	first_folder := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("div.files.dirs > div:nth-child(1) > button.dir-button")`
 
-	add_part := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("div.files.timelapses > div.timelapse > paper-button")`
+	add_part := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("div.files.timelapses > div.timelapse .add-button")`
 
-	new_job := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("paper-button.finalize")`
+	new_job := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector(".finalize")`
 
 	cropper := `document.querySelector("tq-app").shadowRoot.querySelector("tq-setup").shadowRoot.querySelector(".cropper-crop-box")`
 
-	output_filename := `document.querySelector("tq-app").shadowRoot.querySelector("tq-setup").shadowRoot.querySelector("#output-filename")`
+	output_filename := `document.querySelector("tq-app").shadowRoot.querySelector("tq-setup").shadowRoot.querySelector("#output-filename").shadowRoot.querySelector("input")`
 
 	add_button := `document.querySelector("tq-app").shadowRoot.querySelector("tq-setup").shadowRoot.querySelector("#add-button")`
 

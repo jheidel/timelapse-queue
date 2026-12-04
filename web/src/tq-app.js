@@ -1,223 +1,428 @@
-import { PolymerElement, html } from '@polymer/polymer/polymer-element.js';
-import { setPassiveTouchGestures, setRootPath } from '@polymer/polymer/lib/utils/settings.js';
-import '@polymer/app-layout/app-drawer-layout/app-drawer-layout.js';
-import '@polymer/app-layout/app-drawer/app-drawer.js';
-import '@polymer/app-layout/app-header-layout/app-header-layout.js';
-import '@polymer/app-layout/app-header/app-header.js';
-import '@polymer/app-layout/app-scroll-effects/app-scroll-effects.js';
-import '@polymer/app-layout/app-toolbar/app-toolbar.js';
-import '@polymer/app-route/app-location.js';
-import '@polymer/app-route/app-route.js';
-import '@polymer/iron-ajax/iron-ajax.js';
-import '@polymer/iron-icon/iron-icon.js';
-import '@polymer/iron-icons/iron-icons.js';
-import '@polymer/iron-pages/iron-pages.js';
-import '@polymer/iron-selector/iron-selector.js';
-import '@polymer/paper-icon-button/paper-icon-button.js';
-import '@polymer/paper-item/paper-icon-item.js';
-import '@polymer/paper-toast/paper-toast.js';
-import './tq-icons.js';
+import { LitElement, html, css } from 'lit';
+import '@material/web/iconbutton/icon-button.js';
+import './styles/theme.css';
+import './components/tq-icon.js';
+import './components/tq-snackbar.js';
+import './tq-browse.js';
+import './tq-setup.js';
+import './tq-queue.js';
+import './tq-view404.js';
+import { fetchBuildTimestamp, fetchQueue } from './api.js';
+import { parseLocation, navigate } from './router.js';
 
-import('./tq-queue.js');
+const PAGE_TITLES = {
+  browse: 'Browse',
+  setup: 'Configure',
+  queue: 'Queue',
+  view404: 'Not Found',
+};
 
-// Gesture events like tap and track generated from touch will not be
-// preventable, allowing for better scrolling performance.
-setPassiveTouchGestures(true);
+export class TimelapseQueueApp extends LitElement {
+  static properties = {
+    page: { type: String, reflect: true },
+    setupPath: { type: String },
+    setupPreset: { type: String },
+    drawerOpen: { type: Boolean },
+    buildTimestamp: { type: String },
+    activeJobCount: { type: Number },
+  };
 
-class TimelapseQueueApp extends PolymerElement {
-  static get template() {
-    return html`
-      <style>
-        :host {
-          --app-primary-color: #4285f4;
-          --app-secondary-color: black;
+  constructor() {
+    super();
+    this.page = 'browse';
+    this.setupPath = '';
+    this.setupPreset = '';
+    this.drawerOpen = false;
+    this.buildTimestamp = '';
+    this.activeJobCount = 0;
 
-          display: block;
-        }
-
-        app-drawer-layout:not([narrow]) [drawer-toggle] {
-          display: none;
-        }
-
-        app-header {
-          color: #fff;
-          background-color: var(--app-primary-color);
-        }
-
-        app-header paper-icon-button {
-          --paper-icon-button-ink-color: white;
-        }
-
-        .drawer-list {
-          margin: 0 20px;
-        }
-
-        .drawer-list a {
-          display: block;
-          padding: 0 16px;
-          text-decoration: none;
-          color: var(--app-secondary-color);
-          line-height: 40px;
-        }
-
-        .drawer-list a.iron-selected {
-          color: black;
-          font-weight: bold;
-        }
-
-        .buildinfo {
-          background-color: white;
-          position: absolute;
-          bottom: 0px;
-          left: 0px;
-          padding: 2px;
-          font-size: 8pt;
-          z-index: 10;
-        }
-      </style>
-
-      <app-location route="{{route}}" use-hash-as-path></app-location>
-
-      <app-route route="{{route}}" pattern="/:page" data="{{routeData}}" tail="{{subroute}}" query-params="{{queryParams}}">
-      </app-route>
-
-      <iron-ajax
-          id="buildajax"
-          url="/build"
-          handle-as="text"
-          on-response="onBuild_"
-          auto></iron-ajax>
-      <div class="buildinfo" hidden$="[[!build_]]">
-        <div>Last Software Update:</div>
-        <div>[[build_]]</div>
-      </div>
-
-      <paper-toast id="toast"></paper-toast>
-
-      <app-drawer-layout fullbleed="" narrow="{{narrow}}">
-        <!-- Drawer content -->
-        <app-drawer id="drawer" slot="drawer" swipe-open="[[narrow]]">
-          <app-toolbar>Menu</app-toolbar>
-          <iron-selector selected="{{page}}" attr-for-selected="name" class="drawer-list" role="navigation">
-            <paper-icon-item name="browse">
-              <iron-icon icon="add" slot="item-icon"></iron-icon>
-              <span>Add Timelapse</span>
-            </paper-icon-item>
-            <paper-icon-item name="queue">
-              <iron-icon icon="view-list" slot="item-icon"></iron-icon>
-              <span>View Queue</span>
-            </paper-icon-item>
-          </iron-selector>
-        </app-drawer>
-
-        <!-- Main content -->
-        <app-header-layout has-scrolling-region="">
-
-          <app-header slot="header" condenses="" reveals="" effects="waterfall">
-            <app-toolbar>
-              <paper-icon-button icon="tq-icons:menu" drawer-toggle=""></paper-icon-button>
-              <div main-title="">Timelapse Queue</div>
-            </app-toolbar>
-          </app-header>
-
-          <iron-pages selected="[[page]]" attr-for-selected="name" role="main">
-            <tq-browse name="browse"></tq-browse>
-            <tq-setup name="setup" path="[[queryParams.path]]"></tq-setup>
-            <tq-queue name="queue"></tq-queue>
-            <tq-view404 name="view404"></tq-view404>
-          </iron-pages>
-        </app-header-layout>
-      </app-drawer-layout>
-    `;
-  }
-
-  static get properties() {
-    return {
-      page: {
-        type: String,
-        reflectToAttribute: true,
-        observer: '_pageChanged'
-      },
-      routeData: Object,
-      queryParams: Object,
-      subroute: Object,
-      build_: {
-        type: String,
-        value: '',
-      },
+    this._onRouteChange = this._syncFromLocation.bind(this);
+    this._onToast = (e) => {
+      const snackbar = this.renderRoot.querySelector('#snackbar');
+      if (snackbar && e.detail) {
+        snackbar.show(String(e.detail));
+      }
+    };
+    this._onQueueUpdated = (e) => {
+      if (typeof e.detail?.activeCount === 'number') {
+        this.activeJobCount = e.detail.activeCount;
+      }
     };
   }
 
-  static get observers() {
-    return [
-      '_routePageChanged(routeData.page)'
-    ];
+  connectedCallback() {
+    super.connectedCallback();
+    this._syncFromLocation();
+    window.addEventListener('hashchange', this._onRouteChange);
+    window.addEventListener('popstate', this._onRouteChange);
+    window.addEventListener('tq-route-changed', this._onRouteChange);
+    this.addEventListener('toast', this._onToast);
+    this.addEventListener('tq-queue-updated', this._onQueueUpdated);
+
+    this._checkBuild();
+    this._buildTimer = setInterval(() => this._checkBuild(), 10000);
+
+    this._refreshQueueBadge();
+    this._queueBadgeTimer = setInterval(() => this._refreshQueueBadge(), 5000);
   }
 
-  ready() {
-          super.ready();
-          this.addEventListener('toast', this._onToast);
-          // Periodically check server build to prevent stale client.
-          setInterval(() => this.$.buildajax.generateRequest(), 10000);
-  }
-
-  onBuild_(e) {
-          const value = e.detail.xhr.response;
-          if (!value) {
-                  return;
-          }
-          if (!!this.build_ && this.build_ != value) {
-            // Server has a new build version; hard refresh the client.
-            location.reload(true);
-            return;
-          }
-          this.build_ = value;
-  }
-
-  _onToast(e) {
-          this.$.toast.show(e.detail);
-  }
-
-  _routePageChanged(page) {
-     // Show the corresponding page according to the route.
-    if (!page) {
-      this.page = 'browse';
-      window.history.pushState({}, null, '/#/browse');
-      window.dispatchEvent(new CustomEvent('location-changed'));
-    } else if (['browse', 'queue', 'setup'].indexOf(page) !== -1) {
-      this.page = page;
-    } else {
-      this.page = 'view404';
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener('hashchange', this._onRouteChange);
+    window.removeEventListener('popstate', this._onRouteChange);
+    window.removeEventListener('tq-route-changed', this._onRouteChange);
+    this.removeEventListener('toast', this._onToast);
+    this.removeEventListener('tq-queue-updated', this._onQueueUpdated);
+    if (this._buildTimer) {
+      clearInterval(this._buildTimer);
     }
-    
-    // Close a non-persistent drawer when the page & route are changed.
-    if (!this.$.drawer.persistent) {
-      this.$.drawer.close();
+    if (this._queueBadgeTimer) {
+      clearInterval(this._queueBadgeTimer);
     }
   }
 
-  _pageChanged(page) {
-    this.set('routeData.page', page);
+  _syncFromLocation() {
+    const loc = parseLocation();
+    if (!loc.hasExplicitHash) {
+      window.history.replaceState({}, '', '/#/browse');
+    }
+    this.page = loc.page;
+    this.setupPath = loc.params.path || '';
+    this.setupPreset = loc.params.preset || '';
+    this.drawerOpen = false;
+  }
 
-    window.dispatchEvent(new CustomEvent('location-changed'));
+  async _checkBuild() {
+    try {
+      const ts = await fetchBuildTimestamp();
+      if (!ts) {
+        return;
+      }
+      if (this.buildTimestamp && this.buildTimestamp !== ts) {
+        window.location.reload();
+        return;
+      }
+      this.buildTimestamp = ts;
+    } catch {
+      // Ignore transient network errors during polling.
+    }
+  }
 
-    // Dynamically import nodes as we navigate to them.
-    // This kind of works I guess?
-    switch (page) {
+  async _refreshQueueBadge() {
+    try {
+      const data = await fetchQueue();
+      const jobs = data?.Queue || [];
+      this.activeJobCount = jobs.filter(
+        (j) => j.State === 'active' || j.State === 'pending' || j.State === 'cancel'
+      ).length;
+    } catch {
+      // Ignore transient polling errors.
+    }
+  }
+
+  _navTo(page) {
+    navigate(page);
+    this.drawerOpen = false;
+  }
+
+  static styles = css`
+    :host {
+      display: block;
+      min-height: 100vh;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    .shell {
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* Navigation Drawer (M3 Standard / Modal) */
+    .drawer {
+      width: 264px;
+      flex-shrink: 0;
+      background-color: var(--md-sys-color-surface-container-low);
+      border-right: 1px solid var(--md-sys-color-outline-variant);
+      display: flex;
+      flex-direction: column;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      z-index: 30;
+    }
+
+    .brand {
+      height: 60px;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .brand tq-icon {
+      --tq-icon-size: 28px;
+    }
+
+    .brand-title {
+      font-size: 17px;
+      font-weight: 500;
+      color: var(--md-sys-color-on-surface);
+      letter-spacing: -0.01em;
+    }
+
+    .nav {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .nav-item {
+      width: 100%;
+      height: 48px;
+      padding: 0 16px;
+      border: none;
+      border-radius: var(--tq-radius-pill);
+      background: transparent;
+      color: var(--md-sys-color-on-surface-variant);
+      font: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      cursor: pointer;
+      text-align: left;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+
+    .nav-item:hover {
+      background-color: var(--md-sys-color-surface-container-high);
+      color: var(--md-sys-color-on-surface);
+    }
+
+    .nav-item:focus-visible {
+      outline: 2px solid var(--md-sys-color-primary);
+      outline-offset: -2px;
+    }
+
+    .nav-item.active {
+      background-color: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+    }
+
+    .nav-item tq-icon {
+      --tq-icon-size: 20px;
+    }
+
+    .nav-label {
+      flex: 1;
+    }
+
+    .nav-badge {
+      min-width: 22px;
+      height: 22px;
+      padding: 0 7px;
+      border-radius: var(--tq-radius-pill);
+      background-color: var(--md-sys-color-primary);
+      color: var(--md-sys-color-on-primary);
+      font-size: 11px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .drawer-footer {
+      margin-top: auto;
+      padding: 14px 20px;
+      border-top: 1px solid var(--md-sys-color-outline-variant);
+      font-size: 11px;
+      line-height: 16px;
+      color: var(--md-sys-color-on-surface-variant);
+    }
+
+    .drawer-footer-label {
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      font-size: 10px;
+      opacity: 0.85;
+    }
+
+    /* Main Content Column */
+    .main-column {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .top-bar {
+      height: 60px;
+      padding: 0 24px;
+      background-color: var(--md-sys-color-surface-container-lowest);
+      border-bottom: 1px solid var(--md-sys-color-outline-variant);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .menu-toggle {
+      display: none;
+    }
+
+    .top-bar-title {
+      font-size: 18px;
+      font-weight: 500;
+      color: var(--md-sys-color-on-surface);
+      margin: 0;
+    }
+
+    .content {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .scrim {
+      display: none;
+    }
+
+    @media (max-width: 840px) {
+      .menu-toggle {
+        display: inline-flex;
+      }
+
+      .top-bar {
+        padding: 0 12px;
+      }
+
+      .drawer {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        transform: translateX(-100%);
+        visibility: hidden;
+        pointer-events: none;
+        box-shadow: none;
+        transition: transform 220ms cubic-bezier(0.2, 0, 0, 1), visibility 220ms;
+      }
+
+      .drawer.open {
+        transform: translateX(0);
+        visibility: visible;
+        pointer-events: auto;
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+      }
+
+      .scrim.open {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background-color: var(--md-sys-color-scrim);
+        z-index: 25;
+      }
+    }
+  `;
+
+  _renderPage() {
+    switch (this.page) {
       case 'browse':
-        import('./tq-browse.js');
-        break;
-      case 'queue':
-        import('./tq-queue.js');
-        break;
+        return html`<tq-browse></tq-browse>`;
       case 'setup':
-        import('./tq-setup.js');
-        break;
-      case 'view404':
-        import('./tq-view404.js');
-        break;
+        return html`<tq-setup .path="${this.setupPath}" .preset="${this.setupPreset}"></tq-setup>`;
+      case 'queue':
+        return html`<tq-queue></tq-queue>`;
+      default:
+        return html`<tq-view404></tq-view404>`;
     }
+  }
+
+  render() {
+    const isAddSection = this.page === 'browse' || this.page === 'setup';
+    const isQueueSection = this.page === 'queue';
+    const title = PAGE_TITLES[this.page] || 'Timelapse Queue';
+
+    return html`
+      <div class="shell">
+        <div
+          class="scrim ${this.drawerOpen ? 'open' : ''}"
+          @click="${() => { this.drawerOpen = false; }}"
+        ></div>
+
+        <aside class="drawer ${this.drawerOpen ? 'open' : ''}" aria-label="Primary navigation">
+          <div class="brand" @click="${() => this._navTo('browse')}">
+            <tq-icon name="brand"></tq-icon>
+            <span class="brand-title">Timelapse Queue</span>
+          </div>
+
+          <nav class="nav" role="navigation">
+            <button
+              type="button"
+              class="nav-item ${isAddSection ? 'active' : ''}"
+              aria-current="${isAddSection ? 'page' : 'false'}"
+              @click="${() => this._navTo('browse')}"
+            >
+              <tq-icon name="add_circle"></tq-icon>
+              <span class="nav-label">Add Timelapse</span>
+            </button>
+
+            <button
+              type="button"
+              class="nav-item ${isQueueSection ? 'active' : ''}"
+              aria-current="${isQueueSection ? 'page' : 'false'}"
+              @click="${() => this._navTo('queue')}"
+            >
+              <tq-icon name="view_list"></tq-icon>
+              <span class="nav-label">View Queue</span>
+              ${this.activeJobCount > 0
+                ? html`<span class="nav-badge" aria-label="${this.activeJobCount} active or pending jobs">${this.activeJobCount}</span>`
+                : ''}
+            </button>
+          </nav>
+
+          ${this.buildTimestamp
+            ? html`
+                <div class="drawer-footer">
+                  <div class="drawer-footer-label">Last Software Update</div>
+                  <div>${this.buildTimestamp}</div>
+                </div>
+              `
+            : ''}
+        </aside>
+
+        <div class="main-column">
+          <header class="top-bar">
+            <md-icon-button
+              class="menu-toggle"
+              aria-label="Open navigation menu"
+              @click="${() => { this.drawerOpen = !this.drawerOpen; }}"
+            >
+              <tq-icon name="menu"></tq-icon>
+            </md-icon-button>
+            <span class="top-bar-title">${title}</span>
+          </header>
+
+          <main class="content" role="main">
+            ${this._renderPage()}
+          </main>
+        </div>
+      </div>
+
+      <tq-snackbar id="snackbar"></tq-snackbar>
+    `;
   }
 }
 
-window.customElements.define('tq-app', TimelapseQueueApp);
+customElements.define('tq-app', TimelapseQueueApp);
