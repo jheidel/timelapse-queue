@@ -50,7 +50,6 @@ export class Queue extends LitElement {
     deleting: { type: Boolean },
     openSetupTarget: { type: Object },
     setupOS: { type: String },
-    setupDownloaded: { type: Boolean },
     _nowMs: { type: Number },
   };
 
@@ -65,7 +64,6 @@ export class Queue extends LitElement {
     this.deleting = false;
     this.openSetupTarget = null;
     this.setupOS = detectClientOS();
-    this.setupDownloaded = false;
     this._nowMs = Date.now();
     this._pollTimer = null;
   }
@@ -99,14 +97,6 @@ export class Queue extends LitElement {
   _markOpenerReady() {
     try {
       window.localStorage.setItem(OPENER_READY_KEY, '1');
-    } catch {
-      // Ignore storage failures in restricted browser modes.
-    }
-  }
-
-  _clearOpenerReady() {
-    try {
-      window.localStorage.removeItem(OPENER_READY_KEY);
     } catch {
       // Ignore storage failures in restricted browser modes.
     }
@@ -250,7 +240,6 @@ export class Queue extends LitElement {
       pauseWhenUnfocused: true,
       dismissible: true,
       onAction: () => {
-        this._clearOpenerReady();
         this._openSetupDialog({ path: systemPath, name: label });
       },
     });
@@ -297,7 +286,9 @@ export class Queue extends LitElement {
 
   _openSetupDialog(item) {
     this.setupOS = detectClientOS();
-    this.setupDownloaded = false;
+    // Once the user has seen the setup screen once, assume setup is complete
+    // and rely on the post-click toast fallback ("Didn't open? Run setup").
+    this._markOpenerReady();
     this.openSetupTarget = {
       path: item?.OutputSystemPath || item?.path || '',
       name: item?.name || (item?.Config?.OutputName ? `${item.Config.OutputName}.mp4` : ''),
@@ -306,7 +297,6 @@ export class Queue extends LitElement {
 
   _closeSetupDialog() {
     this.openSetupTarget = null;
-    this.setupDownloaded = false;
     this._unlockScroll();
   }
 
@@ -1325,7 +1315,6 @@ export class Queue extends LitElement {
         aria-labelledby="open-setup-title"
         @close="${() => {
           this.openSetupTarget = null;
-          this.setupDownloaded = false;
           this._unlockScroll();
         }}"
         @click="${(e) => {
@@ -1382,9 +1371,9 @@ export class Queue extends LitElement {
             </button>
           </div>
 
-          ${isWin
-            ? html`
-                <div class="setup-steps">
+          <div class="setup-steps">
+            ${isWin
+              ? html`
                   <div class="setup-step">
                     <span class="step-num">1</span>
                     <div class="step-content">
@@ -1398,7 +1387,6 @@ export class Queue extends LitElement {
                           id="download-opener-button"
                           href="${openerScriptUrl('windows')}"
                           download="Install-Timelapse-Opener.cmd"
-                          @click="${() => { this.setupDownloaded = true; }}"
                         >
                           <tq-icon slot="icon" name="download"></tq-icon>
                           Download Windows Installer
@@ -1419,34 +1407,9 @@ export class Queue extends LitElement {
                       </p>
                     </div>
                   </div>
-
-                  <div class="setup-step">
-                    <span class="step-num">3</span>
-                    <div class="step-content">
-                      <div class="step-title">
-                        ${targetPath
-                          ? 'Click Open Video Now below and check “Always allow” once'
-                          : 'Click Done below, then click Open on any finished video'}
-                      </div>
-                      <p class="step-desc">
-                        ${targetPath
-                          ? html`
-                              Once installed, click <strong>Open Video Now</strong> below. Your browser will ask once whether
-                              to allow <strong>Timelapse Queue Video Opener</strong>. Check <strong>Always allow</strong>
-                              and click <strong>Open</strong>. Every future click plays immediately.
-                            `
-                          : html`
-                              Once installed, click <strong>Done</strong> below and click <strong>Open</strong> on any finished
-                              video. Check <strong>Always allow</strong> in your browser’s one-time prompt so future clicks play immediately.
-                            `}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              `
-            : isMac
-              ? html`
-                  <div class="setup-steps">
+                `
+              : isMac
+                ? html`
                     <div class="setup-step">
                       <span class="step-num">1</span>
                       <div class="step-content">
@@ -1460,7 +1423,6 @@ export class Queue extends LitElement {
                             id="download-opener-button"
                             href="${openerScriptUrl('mac')}"
                             download="install-timelapse-opener-mac.sh"
-                            @click="${() => { this.setupDownloaded = true; }}"
                           >
                             <tq-icon slot="icon" name="download"></tq-icon>
                             Download Mac Installer
@@ -1482,32 +1444,8 @@ export class Queue extends LitElement {
                         </div>
                       </div>
                     </div>
-
-                    <div class="setup-step">
-                      <span class="step-num">3</span>
-                      <div class="step-content">
-                        <div class="step-title">
-                          ${targetPath
-                            ? 'Click Open Video Now below and check “Always allow” once'
-                            : 'Click Done below, then click Open on any finished video'}
-                        </div>
-                        <p class="step-desc">
-                          ${targetPath
-                            ? html`
-                                Once installed, click <strong>Open Video Now</strong> below and check <strong>Always allow</strong>
-                                in your browser’s one-time prompt. Every future click opens your default video player immediately.
-                              `
-                            : html`
-                                Once installed, click <strong>Done</strong> below and click <strong>Open</strong> on any finished
-                                video. Check <strong>Always allow</strong> in your browser’s one-time prompt so future clicks open immediately.
-                              `}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                `
-              : html`
-                  <div class="setup-steps">
+                  `
+                : html`
                     <div class="setup-step">
                       <span class="step-num">1</span>
                       <div class="step-content">
@@ -1521,7 +1459,6 @@ export class Queue extends LitElement {
                             id="download-opener-button"
                             href="${openerScriptUrl('linux')}"
                             download="install-timelapse-opener.sh"
-                            @click="${() => { this.setupDownloaded = true; }}"
                           >
                             <tq-icon slot="icon" name="download"></tq-icon>
                             Download Linux Installer
@@ -1543,42 +1480,47 @@ export class Queue extends LitElement {
                         </div>
                       </div>
                     </div>
+                  `}
 
-                    <div class="setup-step">
-                      <span class="step-num">3</span>
-                      <div class="step-content">
-                        <div class="step-title">
-                          ${targetPath
-                            ? 'Click Open Video Now below and check “Always allow” once'
-                            : 'Click Done below, then click Open on any finished video'}
-                        </div>
-                        <p class="step-desc">
-                          ${targetPath
-                            ? html`
-                                Once installed, click <strong>Open Video Now</strong> below and check <strong>Always allow</strong>
-                                in your browser’s one-time prompt. Every future click launches your default video player immediately.
-                              `
-                            : html`
-                                Once installed, click <strong>Done</strong> below and click <strong>Open</strong> on any finished
-                                video. Check <strong>Always allow</strong> in your browser’s one-time prompt so future clicks launch immediately.
-                              `}
-                        </p>
+            <div class="setup-step">
+              <span class="step-num">3</span>
+              <div class="step-content">
+                <div class="step-title">
+                  ${targetPath
+                    ? 'Open your video and check “Always allow” once'
+                    : 'Click Open on any finished video'}
+                </div>
+                <p class="step-desc">
+                  ${targetPath
+                    ? html`
+                        Once installed, click <strong>Open Video Now</strong> below and check
+                        <strong>Always allow</strong> in your browser’s one-time prompt. Every future click plays immediately.
+                      `
+                    : html`
+                        Once installed, close this dialog and click <strong>Open</strong> on any finished video. Check
+                        <strong>Always allow</strong> in your browser’s one-time prompt so future clicks play immediately.
+                      `}
+                </p>
+                ${targetPath
+                  ? html`
+                      <div class="step-action">
+                        <md-filled-button
+                          id="confirm-open-now-button"
+                          @click="${this._onSetupConfirmOpen}"
+                        >
+                          <tq-icon slot="icon" name="play_arrow"></tq-icon>
+                          Open Video Now
+                        </md-filled-button>
                       </div>
-                    </div>
-                  </div>
-                `}
+                    `
+                  : ''}
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="dialog-footer">
           <md-text-button @click="${this._closeSetupDialog}">Close</md-text-button>
-          <md-filled-button
-            id="confirm-open-now-button"
-            ?disabled="${!this.setupDownloaded}"
-            @click="${this._onSetupConfirmOpen}"
-          >
-            <tq-icon slot="icon" name="${targetPath ? 'play_arrow' : 'check'}"></tq-icon>
-            ${targetPath ? 'Open Video Now' : 'Done'}
-          </md-filled-button>
         </div>
       </dialog>
     `;
