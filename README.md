@@ -4,7 +4,7 @@
 [![Docker Publish](https://github.com/jheidel/timelapse-queue/actions/workflows/docker.yml/badge.svg)](https://github.com/jheidel/timelapse-queue/actions/workflows/docker.yml)
 [![Latest Release](https://img.shields.io/github/v/release/jheidel/timelapse-queue?label=desktop%20release)](https://github.com/jheidel/timelapse-queue/releases/latest)
 
-A fast, user-friendly [FFmpeg](https://ffmpeg.org/) app for turning photo sequences into 1080p and 4K MP4 timelapses ready for editors like Adobe Premiere. Used for the [HikeArt YouTube Channel](https://youtube.com/hikeart).
+A fast, user-friendly [FFmpeg](https://ffmpeg.org/) app for turning photo sequences and video files into 1080p and 4K MP4 timelapses ready for editors like Adobe Premiere. Used for the [HikeArt YouTube Channel](https://youtube.com/hikeart).
 
 ## Getting Started
 
@@ -14,8 +14,8 @@ The easiest way to use Timelapse Queue is the standalone **Desktop App** for Win
    - **Windows:** `.exe` installer or portable `.exe`
    - **macOS (Apple Silicon):** `.dmg` (drag to Applications) or `.zip`
    - **Linux:** `.AppImage` (mark executable and run) or `.deb`
-2. **Open Timelapse Queue** and select a folder containing your photos (use **Choose Folder…** to jump to any drive or SD card).
-3. **Add one or more sequences**, tweak crop/effects if you like, and **queue your renders**. Closing the window collapses the app to your system tray so queued renders keep running in the background and notify you when finished.
+2. **Open Timelapse Queue** and select a folder containing your photos or videos (use **Choose Folder…** to jump to any drive or SD card).
+3. **Add one or more image sequences or videos**, tweak crop/extraction rate/effects if you like, and **queue your renders**. Closing the window collapses the app to your system tray so queued renders keep running in the background and notify you when finished.
 
 > **First-run note & code signing:**
 > - **Windows:** Free Windows code signing is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (see the [Code Signing Policy](#code-signing-policy)). If SmartScreen appears on unsigned pre-approval builds, click **More info → Run anyway**.
@@ -43,6 +43,7 @@ Queue multiple timelapses to process sequentially in the background, then open f
 
 ## Highlights
 
+- **Video Files as Input:** Turn long MP4, MOV, MKV, or phone/GoPro videos (including multi-chapter clips) into timelapses by extracting frames at any time interval or frame step, with full crop, rotation, auto-deflicker, and stacking effects.
 - **Photo Stacking & Creative Effects:** Classic **Lighten** / **Darken**, **Comet Trails**, **True-Color Lighten / Darken** (luminance blending without color fringing), **Motion Blur** (virtual ND long exposure), **Crowd & Traffic Eraser**, **Optical Light Glow**, **Chromatic Time-Echo (Prism)**, **Time-Slice Wave (Slit-Scan)**, **Chronophotography**, and **Motion Energy Glow** — all with fast interactive previews.
 - **Auto-Deflicker:** Smooths subtle frame-to-frame brightness flicker during sunrises, sunsets, or shifting exposure.
 - **Background Queue:** Renders run sequentially while you keep queuing new clips; completed videos open directly in your default video player (or via **Show in Folder**).

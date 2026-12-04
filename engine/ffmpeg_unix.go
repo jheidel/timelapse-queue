@@ -5,10 +5,12 @@ package engine
 import (
 	"os"
 	"os/exec"
+
+	"timelapse-queue/util"
 )
 
 func configureFFmpegCmd(cmd *exec.Cmd) {
-	// No platform-specific process attributes needed on Unix.
+	util.ConfigureSubprocess(cmd)
 }
 
 func interruptFFmpegCmd(cmd *exec.Cmd) error {

@@ -147,3 +147,81 @@ func TestIntegration(t *testing.T) {
 		t.Fatalf("get output mp4 duration: %v", err)
 	}
 }
+
+func TestIntegrationVideo(t *testing.T) {
+	opts := []chromedp.ExecAllocatorOption{
+		chromedp.NoFirstRun,
+		chromedp.NoDefaultBrowserCheck,
+	}
+	if *headless {
+		opts = append(opts, chromedp.Headless)
+	}
+
+	allocCtx, cancel := chromedp.NewExecAllocator(context.Background(), opts...)
+	defer cancel()
+
+	ctx, cancel := chromedp.NewContext(allocCtx, chromedp.WithLogf(log.Printf))
+	defer cancel()
+
+	firstFolder := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("button.dir-button, button.folder-card-header")`
+	addVideo := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector(".video-list .timelapse .add-button")`
+	newJob := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector(".finalize")`
+	cropper := `document.querySelector("tq-app").shadowRoot.querySelector("tq-setup").shadowRoot.querySelector(".cropper-crop-box")`
+	extractChip := `[...document.querySelector("tq-app").shadowRoot.querySelector("tq-setup").shadowRoot.querySelectorAll(".extract-chip")].find(el => el.textContent.trim() === "0.5s")`
+	outputFilename := `document.querySelector("tq-app").shadowRoot.querySelector("tq-setup").shadowRoot.querySelector("#output-filename").shadowRoot.querySelector("input")`
+	addButton := `document.querySelector("tq-app").shadowRoot.querySelector("tq-setup").shadowRoot.querySelector("#add-button")`
+	queueDone := `document.querySelector("tq-app").shadowRoot.querySelector("tq-queue").shadowRoot.querySelector("div.queue-item.queue-done")`
+
+	shortSleep := func(ctx context.Context, _ *chromedp.Target) error {
+		time.Sleep(time.Second)
+		return nil
+	}
+
+	defer func() {
+		if *cleanup {
+			os.Remove("testdata/video_output.mp4")
+			os.Remove("testdata/video_output.mp4.log")
+		}
+	}()
+
+	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	if *wait {
+		runCtx = ctx
+	}
+	if err := chromedp.Do(runCtx,
+		chromedp.Navigate(*address),
+		chromedp.WaitVisible(chromedp.JSPath(firstFolder)),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](firstFolder+".click(); true;"),
+		chromedp.WaitVisible(chromedp.JSPath(addVideo)),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](addVideo+".click(); true;"),
+		chromedp.WaitVisible(chromedp.JSPath(newJob)),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](newJob+".click(); true;"),
+		chromedp.WaitVisible(chromedp.JSPath(cropper)),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](extractChip+".click(); true;"),
+		chromedp.WaitVisible(chromedp.JSPath(outputFilename)),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](outputFilename+`.value = ""; `+outputFilename+`.dispatchEvent(new Event("input", {bubbles:true})); true;`),
+		chromedp.SendKeys(chromedp.JSPath(outputFilename), "video_output"),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](addButton+".click(); true;"),
+		chromedp.Func(shortSleep),
+		chromedp.WaitVisible(chromedp.JSPath(queueDone)),
+	); err != nil {
+		if outLog, rErr := ioutil.ReadFile("testdata/video_output.mp4.log"); rErr == nil {
+			log.Printf("FFmpeg output:\n%s", string(outLog))
+		}
+		t.Fatalf("chromedp video run: %v", err)
+	}
+
+	if _, err := mp4util.Duration("testdata/video_output.mp4"); err != nil {
+		t.Fatalf("get output video mp4 duration: %v", err)
+	}
+	if _, err := os.Stat("testdata/big_buck_bunny.mp4"); err != nil {
+		t.Fatalf("source testdata video missing after test: %v", err)
+	}
+}

@@ -19,8 +19,28 @@ export const EFFECT_SLUGS = {
   motion_glow: 'energy',
 };
 
-const DEFAULT_PROFILE_SLUGS = ['1080p', '4k', '12mp', '720p', '2k', '8k'];
+const DEFAULT_PROFILE_SLUGS = ['1080p', '4k', '12mp', '720p', '2k', '8k', 'original'];
 const MAX_AUTO_LENGTH = 48;
+
+export function intervalFilenameSlug(seconds) {
+  const n = Number(seconds) || 0;
+  if (n <= 0) {
+    return '';
+  }
+  const formatted = Number.isInteger(n) ? String(n) : String(parseFloat(n.toFixed(2)));
+  return `${formatted.replace('.', '_')}s`;
+}
+
+export function videoStemBaseName(fallbackPath = '') {
+  const firstPart = String(fallbackPath || '').split(',')[0].replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!firstPart) {
+    return '';
+  }
+  const parts = firstPart.split('/').filter(Boolean);
+  const file = parts[parts.length - 1] || '';
+  const stem = file.replace(/\.[^.]+$/, '');
+  return sanitizeFilenameBase(stem);
+}
 
 /**
  * Extract a short lowercase slug from a profile name (e.g. "4k (3840x2160)" -> "4k").
@@ -123,6 +143,17 @@ export function stripAutoSuffixes(name, { knownProfileSlugs = [], renameOnly = f
       return cur.slice(0, skipMatch.index);
     }
 
+    // _<N>s or _<N>_<M>s (video extraction interval slug)
+    const intervalMatch = /_\d+(?:_\d+)?s$/i.exec(cur);
+    if (intervalMatch && intervalMatch.index > 0) {
+      return cur.slice(0, intervalMatch.index);
+    }
+
+    // _timelapse (default suffix used to avoid colliding with source video file)
+    if (lower.endsWith('_timelapse') && cur.length > '_timelapse'.length) {
+      return cur.slice(0, -'_timelapse'.length);
+    }
+
     // _<N>fps
     const fpsMatch = /_\d+fps$/i.exec(cur);
     if (fpsMatch && fpsMatch.index > 0) {
@@ -170,6 +201,8 @@ export function buildAutoFilename({
   basePrefix = '',
   outputPath = '',
   fallbackPath = '',
+  isVideo = false,
+  extractIntervalSec = 0,
   renameOnly = false,
   skipEnabled = false,
   skip = 1,
@@ -183,11 +216,19 @@ export function buildAutoFilename({
   queuedNames = [],
   maxLength = MAX_AUTO_LENGTH,
 } = {}) {
-  const rawBase = sanitizeFilenameBase(basePrefix) || directoryBaseName(outputPath, fallbackPath);
+  const rawBase =
+    sanitizeFilenameBase(basePrefix) ||
+    (isVideo ? videoStemBaseName(fallbackPath) : '') ||
+    directoryBaseName(outputPath, fallbackPath);
 
   // Suffixes in display order, tagged with drop priority when fitting within maxLength.
   const suffixItems = [];
-  if (skipEnabled && Number(skip) > 1) {
+  if (isVideo && Number(extractIntervalSec) > 0) {
+    const iSlug = intervalFilenameSlug(extractIntervalSec);
+    if (iSlug) {
+      suffixItems.push({ token: `_${iSlug}`, priority: 1 });
+    }
+  } else if (skipEnabled && Number(skip) > 1) {
     suffixItems.push({ token: `_skip${Math.floor(Number(skip))}`, priority: 1 });
   }
   if (!renameOnly && stack) {
@@ -199,7 +240,7 @@ export function buildAutoFilename({
   }
   if (!renameOnly && profileName && defaultProfileName && profileName !== defaultProfileName) {
     const pSlug = profileSlug(profileName);
-    if (pSlug) {
+    if (pSlug && pSlug !== 'original') {
       suffixItems.push({ token: `_${pSlug}`, priority: 3 });
     }
   }
@@ -267,6 +308,16 @@ export function buildAutoFilename({
 
   if (!taken.has(candidate.toLowerCase())) {
     return candidate;
+  }
+
+  // When a video input has no option suffix and collides with its own source
+  // filename (e.g. "sunset.mp4"), prefer "sunset_timelapse" over "sunset (2)".
+  if (isVideo && !renameOnly && chosen.length === 0) {
+    const tlBase = `${base}_timelapse`;
+    if (!taken.has(tlBase.toLowerCase())) {
+      return tlBase;
+    }
+    candidate = tlBase;
   }
 
   for (let n = 2; n < 1000; n++) {

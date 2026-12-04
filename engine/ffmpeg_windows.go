@@ -4,11 +4,12 @@ package engine
 
 import (
 	"os/exec"
-	"syscall"
+
+	"timelapse-queue/util"
 )
 
 func configureFFmpegCmd(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	util.ConfigureSubprocess(cmd)
 }
 
 func interruptFFmpegCmd(cmd *exec.Cmd) error {

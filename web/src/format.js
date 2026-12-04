@@ -93,3 +93,73 @@ export function formatDateTime(isoString) {
     second: '2-digit',
   });
 }
+
+/**
+ * Format a duration in seconds as M:SS or H:MM:SS (e.g. 7.4 -> "0:07", 3665 -> "1:01:05").
+ */
+export function formatTimestamp(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const ss = String(secs).padStart(2, '0');
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${ss}`;
+  }
+  return `${mins}:${ss}`;
+}
+
+/**
+ * Format an extraction interval in seconds concisely (e.g. 0.5 -> "0.5s", 1 -> "1s").
+ */
+export function formatInterval(seconds) {
+  const val = Number(seconds) || 0;
+  if (val <= 0) {
+    return '';
+  }
+  if (Number.isInteger(val)) {
+    return `${val}s`;
+  }
+  return `${parseFloat(val.toFixed(2))}s`;
+}
+
+/**
+ * Format video pixel dimensions concisely (e.g. 3840x2160 -> "4K", 1920x1080 -> "1080p").
+ */
+export function formatVideoResolution(w, h) {
+  const width = Number(w) || 0;
+  const height = Number(h) || 0;
+  if (!width || !height) {
+    return '';
+  }
+  if (width === 3840 && height === 2160) {
+    return '4K';
+  }
+  if (width === 1920 && height === 1080) {
+    return '1080p';
+  }
+  if (width === 1280 && height === 720) {
+    return '720p';
+  }
+  return `${width} × ${height}`;
+}
+
+/**
+ * Format a byte count into a short human-readable size (e.g. "48.2 MB").
+ */
+export function formatFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) {
+    return '';
+  }
+  if (n >= 1024 * 1024 * 1024) {
+    return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  }
+  if (n >= 1024 * 1024) {
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (n >= 1024) {
+    return `${Math.round(n / 1024)} KB`;
+  }
+  return `${n} B`;
+}

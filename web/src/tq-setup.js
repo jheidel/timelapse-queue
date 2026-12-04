@@ -19,7 +19,13 @@ import './components/tq-icon.js';
 import './components/tq-collapsible.js';
 import './components/tq-effects-guide.js';
 import { fetchProfiles, fetchTimelapse, fetchQueue, submitConvert, fetchEffectPreview, imageUrl } from './api.js';
-import { formatDuration, formatProfileName } from './format.js';
+import {
+  formatDuration,
+  formatProfileName,
+  formatTimestamp,
+  formatInterval,
+  formatVideoResolution,
+} from './format.js';
 import {
   STACKING_EFFECTS,
   FALLOFF_OPTIONS,
@@ -68,6 +74,8 @@ export class Setup extends LitElement {
     endFrame: { type: Number },
     skipEnabled: { type: Boolean },
     skip: { type: Number },
+    extractMode: { type: String },
+    extractIntervalSec: { type: Number },
     deflicker: { type: Boolean },
     stack: { type: Boolean },
     stackWindow: { type: Number },
@@ -119,6 +127,8 @@ export class Setup extends LitElement {
     this.endFrame = 0;
     this.skipEnabled = false;
     this.skip = 2;
+    this.extractMode = 'frames';
+    this.extractIntervalSec = 1;
     this.deflicker = false;
     this.stack = false;
     this.stackWindow = 60;
@@ -156,8 +166,11 @@ export class Setup extends LitElement {
     this._presetFrameRange = null;
     this._selectOnNextMouseUp = false;
     this._frameDebounce = null;
+    this._frameAbort = null;
+    this._frameBlobUrl = '';
     this._previewDebounce = null;
     this._previewAbort = null;
+    this._hasPresetConfig = false;
   }
 
   connectedCallback() {
@@ -170,6 +183,14 @@ export class Setup extends LitElement {
     this._destroyCropper();
     if (this._frameDebounce) {
       clearTimeout(this._frameDebounce);
+    }
+    if (this._frameAbort) {
+      this._frameAbort.abort();
+      this._frameAbort = null;
+    }
+    if (this._frameBlobUrl) {
+      URL.revokeObjectURL(this._frameBlobUrl);
+      this._frameBlobUrl = '';
     }
     this._cancelEffectPreview();
     if (this.previewUrl) {
@@ -186,6 +207,7 @@ export class Setup extends LitElement {
       this.filenameManual = false;
       this._filenameCleared = false;
       this.presetBaseName = '';
+      this._hasPresetConfig = false;
       if (this.preset) {
         this._loadAndApplyPreset();
       }
@@ -209,6 +231,9 @@ export class Setup extends LitElement {
     }
     if (changed.has('stack') || changed.has('stackMode')) {
       this._syncStackSelect();
+    }
+    if (changed.has('timelapse') || changed.has('extractMode')) {
+      this._syncExtractSelect();
     }
     const previewDeps = [
       'stack',
@@ -234,6 +259,8 @@ export class Setup extends LitElement {
       'endFrame',
       'skipEnabled',
       'skip',
+      'extractMode',
+      'extractIntervalSec',
       'deflicker',
       'crop',
     ];
@@ -250,6 +277,8 @@ export class Setup extends LitElement {
         changed.has('renameOnly') ||
         changed.has('previewCompareOriginal') ||
         changed.has('stackMode') ||
+        changed.has('extractMode') ||
+        changed.has('extractIntervalSec') ||
         changed.has('deflicker') ||
         changed.has('cometFalloff') ||
         changed.has('eraserPersistence') ||
@@ -321,6 +350,7 @@ export class Setup extends LitElement {
     if (!cfg || cfg.Path !== this.path) {
       return;
     }
+    this._hasPresetConfig = true;
     const knownProfileSlugs = this.profiles.map((p) => profileSlug(p.Name)).filter(Boolean);
     this.presetBaseName = stripAutoSuffixes(cfg.OutputName || '', {
       knownProfileSlugs,
@@ -336,8 +366,16 @@ export class Setup extends LitElement {
       this.fps = String(cfg.FrameRate);
     }
     this.renameOnly = Boolean(cfg.RenameOnly);
-    this.skipEnabled = Boolean(cfg.SkipEnabled ?? cfg.Skip > 1);
-    this.skip = cfg.Skip > 1 ? cfg.Skip : 2;
+    if (Number(cfg.ExtractIntervalSec) > 0) {
+      this.extractMode = 'time';
+      this.extractIntervalSec = Number(cfg.ExtractIntervalSec);
+      this.skipEnabled = false;
+      this.skip = 2;
+    } else {
+      this.extractMode = 'frames';
+      this.skipEnabled = Boolean(cfg.SkipEnabled ?? cfg.Skip > 1);
+      this.skip = cfg.Skip > 1 ? cfg.Skip : 2;
+    }
     this.deflicker = Boolean(cfg.Deflicker);
     this.stack = Boolean(cfg.Stack);
     const mode = cfg.StackMode || 'lighten';
@@ -409,7 +447,7 @@ export class Setup extends LitElement {
       if (this._cropper && this._cropperReady) {
         const profile = this._selectedProfile;
         if (profile) {
-          this._cropper.setAspectRatio(profile.Width / profile.Height);
+          this._cropper.setAspectRatio(profile.Width > 0 && profile.Height > 0 ? profile.Width / profile.Height : NaN);
         }
         this._cropper.setData(cropData);
         if (this.renameOnly) {
@@ -541,6 +579,17 @@ export class Setup extends LitElement {
     const select = this.renderRoot.querySelector('#profile-select');
     if (select && select.value !== this.profileName) {
       select.select(this.profileName);
+    }
+  }
+
+  async _syncExtractSelect() {
+    if (!this._isVideo) {
+      return;
+    }
+    await this.updateComplete;
+    const select = this.renderRoot.querySelector('#extract-unit-select');
+    if (select && select.value !== this.extractMode) {
+      select.select(this.extractMode);
     }
   }
 
@@ -684,6 +733,7 @@ export class Setup extends LitElement {
       Math.min(this.endFrame, this.previewFrame < 0 ? this._defaultPreviewFrame() : this.previewFrame)
     );
     const kind = this._selectedEffect.controlKind;
+    const useTimeExtract = this._isVideo && this.extractMode === 'time' && this.extractIntervalSec > 0;
     const req = {
       Path: this.path,
       X: this.crop.x || 0,
@@ -693,7 +743,8 @@ export class Setup extends LitElement {
       Rotate: this.crop.rotate || 0,
       StartFrame: this.startFrame,
       EndFrame: this.endFrame,
-      Skip: this.skipEnabled ? parseInt(this.skip, 10) || 1 : 1,
+      Skip: !useTimeExtract && this.skipEnabled ? parseInt(this.skip, 10) || 1 : 1,
+      ExtractIntervalSec: useTimeExtract ? Number(this.extractIntervalSec) : 0,
       PreviewFrame: clampedFrame,
       Stack: true,
       StackWindow: kind === 'window_queue' && this.stackAll ? 0 : parseInt(this.stackWindow, 10) || 0,
@@ -739,6 +790,48 @@ export class Setup extends LitElement {
     return this.profiles.find((p) => p.Name === this.profileName) || this.profiles[0] || null;
   }
 
+  get _isOriginalProfile() {
+    const p = this._selectedProfile;
+    return Boolean(p && p.Width === 0 && p.Height === 0);
+  }
+
+  get _isVideo() {
+    return this.timelapse?.Kind === 'video';
+  }
+
+  get _isImagesOnly() {
+    return !this.timelapse || !this.timelapse.Kind || this.timelapse.Kind === 'images';
+  }
+
+  get _sourceFPS() {
+    return Number(this.timelapse?.SourceFPS) || 30;
+  }
+
+  get _trimmedDurationSec() {
+    if (!this._isVideo) {
+      return 0;
+    }
+    const rawCount = Math.max(0, this.endFrame - this.startFrame + 1);
+    return rawCount / this._sourceFPS;
+  }
+
+  get _activeExtractIntervalSec() {
+    if (this._isVideo && this.extractMode === 'time' && Number(this.extractIntervalSec) > 0) {
+      return Number(this.extractIntervalSec);
+    }
+    return 0;
+  }
+
+  get _extractInvalid() {
+    if (!this._isVideo) {
+      return false;
+    }
+    if (this.extractMode === 'time') {
+      return !(Number(this.extractIntervalSec) > 0) || this._effectiveSourceFrames < 2;
+    }
+    return this.skipEnabled && (this.skip < 2 || this._effectiveSourceFrames < 2);
+  }
+
   get _previewAspectRatio() {
     if (this.crop?.width > 0 && this.crop?.height > 0) {
       return `${this.crop.width} / ${this.crop.height}`;
@@ -764,8 +857,10 @@ export class Setup extends LitElement {
       basePrefix: this.presetBaseName,
       outputPath: this.timelapse?.OutputPath || '',
       fallbackPath: this.path,
+      isVideo: this._isVideo,
+      extractIntervalSec: this._activeExtractIntervalSec,
       renameOnly: this.renameOnly,
-      skipEnabled: this.skipEnabled,
+      skipEnabled: this._activeExtractIntervalSec > 0 ? false : this.skipEnabled,
       skip: this.skip,
       stack: this.stack,
       stackMode: this.stackMode,
@@ -798,8 +893,29 @@ export class Setup extends LitElement {
       return 0;
     }
     const rawCount = Math.max(0, this.endFrame - this.startFrame + 1);
+    if (rawCount <= 0) {
+      return 0;
+    }
+    const interval = this._activeExtractIntervalSec;
+    if (interval > 0) {
+      const durSec = rawCount / this._sourceFPS;
+      const n = Math.floor(durSec / interval + 1e-9) + 1;
+      return Math.max(1, Math.min(rawCount, n));
+    }
     const skipVal = this.skipEnabled && this.skip > 1 ? this.skip : 1;
     return Math.floor(rawCount / skipVal);
+  }
+
+  get _effectiveSpeedup() {
+    if (!this._isVideo) {
+      return 0;
+    }
+    const fpsNum = parseInt(this.fps, 10) || 60;
+    const outSec = this._outputFrames / fpsNum;
+    if (outSec <= 0 || this._trimmedDurationSec <= 0) {
+      return 0;
+    }
+    return this._trimmedDurationSec / outSec;
   }
 
   get _maxStackWindow() {
@@ -835,10 +951,12 @@ export class Setup extends LitElement {
     if (!profile) {
       return 0;
     }
+    const outW = profile.Width > 0 ? profile.Width : (this.crop?.width || this.timelapse?.Width || 1920);
+    const outH = profile.Height > 0 ? profile.Height : (this.crop?.height || this.timelapse?.Height || 1080);
     return estimateEffectMemoryMB(
       this.stackMode,
-      profile.Width,
-      profile.Height,
+      outW,
+      outH,
       this.stackWindow,
       this.stackAll,
       this.stackSkip ? this.stackSkipCount : 1,
@@ -918,6 +1036,9 @@ export class Setup extends LitElement {
         })
         .filter((entry) => entry.name);
       const lastIdx = tl && tl.Count > 0 ? tl.Count - 1 : 0;
+      if (tl?.Kind && tl.Kind !== 'images') {
+        this.renameOnly = false;
+      }
       if (this._presetFrameRange) {
         const s = Math.max(0, Math.min(lastIdx, this._presetFrameRange.start));
         const e =
@@ -930,8 +1051,33 @@ export class Setup extends LitElement {
       } else {
         this.startFrame = 0;
         this.endFrame = lastIdx;
+        if (tl?.Kind === 'video' && !this._hasPresetConfig) {
+          // Smart default: extract every 1s for videos > 30s, every frame for short clips.
+          if ((tl.DurationSec || 0) > 30) {
+            this.extractMode = 'time';
+            this.extractIntervalSec = 1;
+            this.skipEnabled = false;
+          } else {
+            this.extractMode = 'frames';
+            this.skipEnabled = false;
+            this.skip = 2;
+          }
+          // Auto-select "Original (Match Crop)" for 720p or vertical phone videos
+          // so they work immediately without tripping 1080p minimum bounds.
+          if (
+            tl.Width > 0 &&
+            tl.Height > 0 &&
+            (tl.Width < 1920 || tl.Height < 1080 || tl.Height > tl.Width)
+          ) {
+            const origProf = this.profiles.find((p) => p.Width === 0 && p.Height === 0);
+            if (origProf) {
+              this.profileName = origProf.Name;
+            }
+          }
+        }
         if (tl && tl.Count > 0) {
-          this.stackWindow = Math.min(60, tl.Count);
+          const effCount = Math.max(1, this._effectiveSourceFrames);
+          this.stackWindow = Math.min(60, effCount);
           this.stackSkipCount = Math.min(3, this.stackWindow);
         }
       }
@@ -976,7 +1122,7 @@ export class Setup extends LitElement {
     }
 
     const profile = this._selectedProfile;
-    const aspectRatio = profile ? profile.Width / profile.Height : 16 / 9;
+    const aspectRatio = profile && profile.Width > 0 && profile.Height > 0 ? profile.Width / profile.Height : NaN;
 
     this._cropper = new Cropper(img, {
       aspectRatio,
@@ -1028,11 +1174,43 @@ export class Setup extends LitElement {
     if (this._frameDebounce) {
       clearTimeout(this._frameDebounce);
     }
-    this._frameDebounce = setTimeout(() => {
-      if (this._cropper && this.path) {
-        this._cropper.replace(imageUrl(this.path, { index: frame }), true);
+    const delay = this._isVideo ? 180 : 120;
+    this._frameDebounce = setTimeout(async () => {
+      if (!this._cropper || !this.path) {
+        return;
       }
-    }, 120);
+      const url = imageUrl(this.path, { index: frame });
+      if (!this._isVideo) {
+        this._cropper.replace(url, true);
+        return;
+      }
+      // Abort stale FFmpeg frame seeks immediately during video scrubbing.
+      if (this._frameAbort) {
+        this._frameAbort.abort();
+      }
+      const controller = new AbortController();
+      this._frameAbort = controller;
+      try {
+        const resp = await fetch(url, { signal: controller.signal });
+        if (!resp.ok || controller.signal.aborted) {
+          return;
+        }
+        const blob = await resp.blob();
+        if (controller.signal.aborted || !this._cropper) {
+          return;
+        }
+        const blobUrl = URL.createObjectURL(blob);
+        if (this._frameBlobUrl) {
+          URL.revokeObjectURL(this._frameBlobUrl);
+        }
+        this._frameBlobUrl = blobUrl;
+        this._cropper.replace(blobUrl, true);
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          // Non-fatal frame scrub failure; keep current frame visible.
+        }
+      }
+    }, delay);
   }
 
   _onStartFrameChange(val) {
@@ -1054,8 +1232,39 @@ export class Setup extends LitElement {
     this.profileName = e.target.value;
     const profile = this._selectedProfile;
     if (this._cropper && profile) {
-      this._cropper.setAspectRatio(profile.Width / profile.Height);
+      const ratio = profile.Width > 0 && profile.Height > 0 ? profile.Width / profile.Height : NaN;
+      this._cropper.setAspectRatio(ratio);
+      if (Number.isNaN(ratio)) {
+        this._cropper.reset();
+      }
     }
+  }
+
+  _onSelectExtractPreset(preset) {
+    if (preset.mode === 'time') {
+      this.extractMode = 'time';
+      this.extractIntervalSec = preset.value;
+      this.skipEnabled = false;
+    } else {
+      this.extractMode = 'frames';
+      if (preset.value > 1) {
+        this.skipEnabled = true;
+        this.skip = preset.value;
+      } else {
+        this.skipEnabled = false;
+        this.skip = 2;
+      }
+    }
+  }
+
+  _isPresetActive(preset) {
+    if (preset.mode === 'time') {
+      return this.extractMode === 'time' && Math.abs(Number(this.extractIntervalSec) - preset.value) < 1e-6;
+    }
+    if (preset.value === 1) {
+      return this.extractMode === 'frames' && !this.skipEnabled;
+    }
+    return this.extractMode === 'frames' && this.skipEnabled && Number(this.skip) === preset.value;
   }
 
   _onRenameOnlyChange(e) {
@@ -1087,6 +1296,10 @@ export class Setup extends LitElement {
     if (!this._cropper || !profile) {
       return;
     }
+    if (profile.Width === 0 && profile.Height === 0) {
+      this._cropper.reset();
+      return;
+    }
     this._cropper.setData({
       width: profile.Width,
       height: profile.Height,
@@ -1104,6 +1317,7 @@ export class Setup extends LitElement {
     const isWindowQueue = kind === 'window_queue';
     const effectParams = this.stack ? this._effectParamsObject() : undefined;
 
+    const useTimeExtract = this._activeExtractIntervalSec > 0;
     const config = {
       Path: this.path,
       X: this.crop.x || 0,
@@ -1115,14 +1329,15 @@ export class Setup extends LitElement {
       FrameRate: parseInt(this.fps, 10) || 60,
       StartFrame: this.startFrame,
       EndFrame: this.endFrame,
-      Skip: this.skipEnabled ? parseInt(this.skip, 10) || 0 : 0,
+      Skip: !useTimeExtract && this.skipEnabled ? parseInt(this.skip, 10) || 0 : 0,
+      ExtractIntervalSec: useTimeExtract ? this._activeExtractIntervalSec : 0,
       Deflicker: !this.renameOnly && this.deflicker,
       Stack: !this.renameOnly && this.stack,
       StackWindow: isWindowQueue && this.stackAll ? 0 : parseInt(this.stackWindow, 10) || 0,
       StackSkipCount: isWindowQueue && this.stackSkip ? parseInt(this.stackSkipCount, 10) || 0 : 0,
       StackMode: this.stackMode,
       OutputProfileName: profile.Name,
-      RenameOnly: this.renameOnly,
+      RenameOnly: this._isImagesOnly && this.renameOnly,
     };
 
     if (effectParams) {
@@ -1687,6 +1902,10 @@ export class Setup extends LitElement {
           width: 100%;
         }
 
+        .extract-custom-row {
+          grid-template-columns: 1fr;
+        }
+
         .inline-controls > md-outlined-select {
           width: 100%;
         }
@@ -1697,6 +1916,99 @@ export class Setup extends LitElement {
         flex-direction: column;
         gap: 12px;
         padding-top: 12px;
+      }
+
+      .extract-card {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 14px 16px;
+        border: 1px solid var(--md-sys-color-outline-variant);
+        border-radius: var(--tq-radius-md);
+        background-color: var(--md-sys-color-surface-container-low);
+      }
+
+      .extract-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px 12px;
+      }
+
+      .extract-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--md-sys-color-on-surface);
+      }
+
+      .extract-title tq-icon {
+        --tq-icon-size: 18px;
+        color: var(--md-sys-color-primary);
+      }
+
+      .extract-summary-pill {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--md-sys-color-on-primary-container);
+        background-color: var(--md-sys-color-primary-container);
+        padding: 3px 10px;
+        border-radius: var(--tq-radius-pill);
+      }
+
+      .extract-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .extract-chip {
+        padding: 6px 12px;
+        border: 1px solid var(--md-sys-color-outline-variant);
+        border-radius: var(--tq-radius-pill);
+        background-color: var(--md-sys-color-surface-container-lowest);
+        color: var(--md-sys-color-on-surface);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+      }
+
+      .extract-chip:hover {
+        border-color: var(--md-sys-color-primary);
+        background-color: var(--md-sys-color-surface-container-high);
+      }
+
+      .extract-chip.active {
+        border-color: var(--md-sys-color-primary);
+        background-color: var(--md-sys-color-primary-container);
+        color: var(--md-sys-color-on-primary-container);
+        font-weight: 600;
+      }
+
+      .extract-custom-row {
+        display: grid;
+        grid-template-columns: minmax(140px, 190px) minmax(140px, 190px);
+        gap: 10px;
+        align-items: start;
+      }
+
+      .extract-custom-row md-outlined-text-field,
+      .extract-custom-row md-outlined-select {
+        width: 100%;
+        min-width: 0;
+      }
+
+      .slider-time-hint {
+        font-size: 12px;
+        color: var(--md-sys-color-on-surface-variant);
+        font-variant-numeric: tabular-nums;
+        min-width: 48px;
+        text-align: right;
       }
 
       /* Sticky Right Job Summary Sidebar */
@@ -1911,18 +2223,22 @@ export class Setup extends LitElement {
                 `
               : ''}
 
-            <label class="checkbox-row">
-              <md-checkbox
-                .checked="${this.renameOnly}"
-                @change="${this._onRenameOnlyChange}"
-              ></md-checkbox>
-              <div>
-                <div class="checkbox-title">Rename Image Sequence Only</div>
-                <div class="checkbox-help">
-                  Renames frames starting at 0 without generating an MP4 video (useful for Photoshop import).
-                </div>
-              </div>
-            </label>
+            ${this._isImagesOnly
+              ? html`
+                  <label class="checkbox-row">
+                    <md-checkbox
+                      .checked="${this.renameOnly}"
+                      @change="${this._onRenameOnlyChange}"
+                    ></md-checkbox>
+                    <div>
+                      <div class="checkbox-title">Rename Image Sequence Only</div>
+                      <div class="checkbox-help">
+                        Renames frames starting at 0 without generating an MP4 video (useful for Photoshop import).
+                      </div>
+                    </div>
+                  </label>
+                `
+              : ''}
           </div>
 
           <md-divider></md-divider>
@@ -1946,6 +2262,9 @@ export class Setup extends LitElement {
                 .value="${this.startFrame}"
                 @input="${(e) => this._onStartFrameChange(e.target.value)}"
               ></md-slider>
+              ${this._isVideo
+                ? html`<span class="slider-time-hint">${formatTimestamp(this.startFrame / this._sourceFPS)}</span>`
+                : ''}
               <md-outlined-text-field
                 class="frame-number-field"
                 type="number"
@@ -1967,6 +2286,9 @@ export class Setup extends LitElement {
                 .value="${this.endFrame}"
                 @input="${(e) => this._onEndFrameChange(e.target.value)}"
               ></md-slider>
+              ${this._isVideo
+                ? html`<span class="slider-time-hint">${formatTimestamp((this.endFrame + 1) / this._sourceFPS)}</span>`
+                : ''}
               <md-outlined-text-field
                 class="frame-number-field"
                 type="number"
@@ -1978,7 +2300,120 @@ export class Setup extends LitElement {
               ></md-outlined-text-field>
             </div>
 
-            ${!this.renameOnly
+            ${!this.renameOnly && this._isVideo
+              ? (() => {
+                  const presets = [
+                    { label: 'Every frame', mode: 'frames', value: 1 },
+                    { label: '0.25s', mode: 'time', value: 0.25 },
+                    { label: '0.5s', mode: 'time', value: 0.5 },
+                    { label: '1s', mode: 'time', value: 1 },
+                    { label: '2s', mode: 'time', value: 2 },
+                    { label: '5s', mode: 'time', value: 5 },
+                    { label: '10s', mode: 'time', value: 10 },
+                    { label: '30s', mode: 'time', value: 30 },
+                  ];
+                  const frameStepVal = this.skipEnabled ? this.skip : 1;
+                  const speed = this._effectiveSpeedup;
+                  const speedLabel = speed >= 1.5 ? `${Math.round(speed)}× faster` : '';
+                  return html`
+                    <div class="extract-card" id="video-extract-controls">
+                      <div class="extract-header">
+                        <span class="extract-title">
+                          <tq-icon name="speed"></tq-icon>
+                          Frame Extraction Rate
+                        </span>
+                        <span class="extract-summary-pill">
+                          ${this._effectiveSourceFrames.toLocaleString()} frames${speedLabel ? ` · ${speedLabel}` : ''}
+                        </span>
+                      </div>
+                      <p class="supporting-text">
+                        Choose how often to extract a frame from the source video (${formatTimestamp(this._trimmedDurationSec)} selected).
+                      </p>
+                      <div class="extract-chips" role="group" aria-label="Frame extraction presets">
+                        ${presets.map(
+                          (preset) => html`
+                            <button
+                              type="button"
+                              class="extract-chip ${this._isPresetActive(preset) ? 'active' : ''}"
+                              @click="${() => this._onSelectExtractPreset(preset)}"
+                            >
+                              ${preset.label}
+                            </button>
+                          `
+                        )}
+                      </div>
+                      <div class="extract-custom-row">
+                        ${this.extractMode === 'time'
+                          ? html`
+                              <md-outlined-text-field
+                                id="extract-interval-input"
+                                class="compact-number"
+                                label="Extract Every"
+                                type="number"
+                                min="0.05"
+                                step="0.25"
+                                .value="${String(this.extractIntervalSec)}"
+                                ?error="${this._extractInvalid}"
+                                error-text="Pick a shorter interval (at least 2 frames)"
+                                @input="${(e) => {
+                                  const v = parseFloat(e.target.value);
+                                  this.extractIntervalSec = Number.isFinite(v) && v > 0 ? v : 0;
+                                }}"
+                              ></md-outlined-text-field>
+                            `
+                          : html`
+                              <md-outlined-text-field
+                                id="extract-frame-step-input"
+                                class="compact-number"
+                                label="Keep Every Nth"
+                                type="number"
+                                min="1"
+                                max="${Math.max(1, this._lastFrame)}"
+                                .value="${String(frameStepVal)}"
+                                ?error="${this._extractInvalid}"
+                                error-text="Need at least 2 frames"
+                                @input="${(e) => {
+                                  const v = parseInt(e.target.value, 10) || 1;
+                                  if (v <= 1) {
+                                    this.skipEnabled = false;
+                                    this.skip = 2;
+                                  } else {
+                                    this.skipEnabled = true;
+                                    this.skip = v;
+                                  }
+                                }}"
+                              ></md-outlined-text-field>
+                            `}
+                        <md-outlined-select
+                          id="extract-unit-select"
+                          class="extract-unit-select"
+                          label="Unit"
+                          .value="${this.extractMode}"
+                          @change="${(e) => {
+                            const nextMode = e.target.value || 'time';
+                            this.extractMode = nextMode;
+                            if (nextMode === 'time') {
+                              this.skipEnabled = false;
+                              if (!(this.extractIntervalSec > 0)) {
+                                this.extractIntervalSec = 1;
+                              }
+                            }
+                          }}"
+                        >
+                          <md-select-option value="time" ?selected="${this.extractMode === 'time'}">
+                            <div slot="headline">Seconds</div>
+                          </md-select-option>
+                          <md-select-option value="frames" ?selected="${this.extractMode === 'frames'}">
+                            <div slot="headline">Frames</div>
+                          </md-select-option>
+                        </md-outlined-select>
+                      </div>
+                    </div>
+                  `;
+                })()
+              : ''}
+
+            ${!this.renameOnly && !this._isVideo
               ? html`
                   <label class="checkbox-row">
                     <md-checkbox
@@ -2008,7 +2443,11 @@ export class Setup extends LitElement {
                         </div>
                       `
                     : ''}
+                `
+              : ''}
 
+            ${!this.renameOnly
+              ? html`
                   <label class="checkbox-row">
                     <md-checkbox
                       id="deflicker-checkbox"
@@ -2103,7 +2542,9 @@ export class Setup extends LitElement {
                           <div class="below-crop-actions">
                             <md-outlined-button @click="${this._onSetSize}">
                               <tq-icon slot="icon" name="aspect_ratio"></tq-icon>
-                              Set Region to ${profile.Width} × ${profile.Height}
+                              ${this._isOriginalProfile
+                                ? 'Reset to Full Frame'
+                                : `Set Region to ${profile.Width} × ${profile.Height}`}
                             </md-outlined-button>
                           </div>
                         `
@@ -2770,11 +3211,24 @@ export class Setup extends LitElement {
               <span class="summary-row-label">Input</span>
               <span class="summary-row-sub mono">${this.path}</span>
               ${this.timelapse
-                ? html`
-                    <span class="summary-row-sub">
-                      ${this.timelapse.Count} source frames · Using ${this.startFrame} – ${this.endFrame}${this.skipEnabled && !this.renameOnly ? ` (skip ${this.skip}×)` : ''}
-                    </span>
-                  `
+                ? this._isVideo
+                  ? html`
+                      <span class="summary-row-sub">
+                        ${formatTimestamp(this.timelapse.DurationSec)} video · ${Math.round(this._sourceFPS)} fps${this.timelapse.Width ? ` · ${formatVideoResolution(this.timelapse.Width, this.timelapse.Height)}` : ''}
+                      </span>
+                      <span class="summary-row-sub">
+                        ${this._activeExtractIntervalSec > 0
+                          ? `1 frame every ${formatInterval(this._activeExtractIntervalSec)}`
+                          : this.skipEnabled
+                            ? `Every ${this.skip} frames`
+                            : 'Every frame'} · ${formatTimestamp(this.startFrame / this._sourceFPS)} – ${formatTimestamp((this.endFrame + 1) / this._sourceFPS)}
+                      </span>
+                    `
+                  : html`
+                      <span class="summary-row-sub">
+                        ${this.timelapse.Count} source frames · Using ${this.startFrame} – ${this.endFrame}${this.skipEnabled && !this.renameOnly ? ` (skip ${this.skip}×)` : ''}
+                      </span>
+                    `
                 : html`<span class="summary-row-sub">Loading…</span>`}
             </div>
 
@@ -2884,11 +3338,13 @@ export class Setup extends LitElement {
                 const secs = this._outputFrames / fpsNum;
                 const isShort = Boolean(this.timelapse) && this._outputFrames > 0 && secs < 3;
                 const shortHint =
-                  this.skipEnabled && fpsNum > 30
-                    ? 'Short clip. Try 30 fps or less frame skip.'
-                    : fpsNum > 30
-                      ? 'Short clip. Try 30 fps to double the length.'
-                      : 'Short clip (under 3 seconds).';
+                  this._isVideo && this._activeExtractIntervalSec > 0
+                    ? 'Short clip. Try a shorter extraction interval or 30 fps.'
+                    : this.skipEnabled && fpsNum > 30
+                      ? 'Short clip. Try 30 fps or less frame skip.'
+                      : fpsNum > 30
+                        ? 'Short clip. Try 30 fps to double the length.'
+                        : 'Short clip (under 3 seconds).';
                 return html`
                   <div class="duration-callout ${isShort ? 'is-short' : ''}">
                     <div class="duration-callout-top">
@@ -2928,7 +3384,7 @@ export class Setup extends LitElement {
           <div class="sidebar-actions">
             <md-filled-button
               id="add-button"
-              ?disabled="${this.submitting || !effectiveFilename || this._filenameInvalid || this._stackWindowInvalid || this._effectMemoryExceeded}"
+              ?disabled="${this.submitting || !effectiveFilename || this._filenameInvalid || this._extractInvalid || this._stackWindowInvalid || this._effectMemoryExceeded}"
               @click="${this._onSubmit}"
             >
               <tq-icon slot="icon" name="playlist_add"></tq-icon>

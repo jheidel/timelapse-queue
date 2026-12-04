@@ -4,14 +4,17 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"math"
 	"os"
-	"time"
+	"path/filepath"
+	"runtime"
+	"strings"
 
 	"timelapse-queue/filebrowse"
 	"timelapse-queue/process"
 )
 
-// TODO not a huge fan of this interface being here...
+// Config defines the conversion settings for a timelapse job.
 type Config interface {
 	// The basename for the output timelapse.
 	GetFilename() string
@@ -25,11 +28,15 @@ type Config interface {
 	GetStartEnd() (int, int)
 	// Gets the skip of the sequence.
 	GetSkip() int
+	// Gets the time-based extraction interval in seconds (> 0 for video interval mode).
+	GetExtractIntervalSec() float64
+	// Returns the unified frame stream options for ITimelapse.OpenFrameStream.
+	GetStreamOptions() filebrowse.FrameStreamOptions
 	// The output video FPS.
 	GetFPS() int
 
-	// Gets the expected number of output frames in the sequence (to compute progress)
-	GetExpectedFrames() int
+	// Gets the expected number of output frames in the sequence (to compute progress).
+	GetExpectedFrames(t filebrowse.ITimelapse) int
 
 	// Get convert options
 	GetConvertOptions() *ConvertOptions
@@ -45,6 +52,8 @@ type baseConfig struct {
 	OutputName             string
 	StartFrame, EndFrame   int
 	Skip                   int
+	ExtractIntervalSec     float64 `json:"ExtractIntervalSec,omitempty"`
+	SourceFPS              float64 `json:"SourceFPS,omitempty"`
 	ProfileCPU, ProfileMem bool
 
 	Stack             bool
@@ -62,6 +71,26 @@ type baseConfig struct {
 // MaxEffectMemoryBytes caps estimated peak working-set RAM for a single
 // stacking/temporal effect stage so large 4K/12MP windows cannot OOM the server.
 const MaxEffectMemoryBytes int64 = 1536 << 20 // 1.5 GiB
+
+const minOriginalOutputDim = 64
+
+func sameLocalPath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if ra, err := filepath.EvalSymlinks(ca); err == nil {
+		ca = ra
+	}
+	if rb, err := filepath.EvalSymlinks(cb); err == nil {
+		cb = rb
+	}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
 
 func (f *baseConfig) GetConvertOptions() *ConvertOptions {
 	return &ConvertOptions{
@@ -94,16 +123,45 @@ func (f *baseConfig) GetRotate() int {
 	return f.Rotate
 }
 
-func getSampleImageBounds(pctx context.Context, t filebrowse.ITimelapse, start int) (image.Rectangle, error) {
-	ctx, cancelf := context.WithTimeout(pctx, 10*time.Second)
-	defer cancelf()
-	imagec, errc := filebrowse.Images(ctx, t, start, 0, 1)
-	select {
-	case img := <-imagec:
-		return img.Rect, nil
-	case err := <-errc:
-		return image.Rectangle{}, err
+func (f *baseConfig) GetExtractIntervalSec() float64 {
+	return f.ExtractIntervalSec
+}
+
+func (f *baseConfig) GetStreamOptions() filebrowse.FrameStreamOptions {
+	return filebrowse.FrameStreamOptions{
+		StartFrame:         f.StartFrame,
+		EndFrame:           f.EndFrame,
+		Skip:               f.GetSkip(),
+		ExtractIntervalSec: f.ExtractIntervalSec,
 	}
+}
+
+func (f *baseConfig) expectedSourceFrames(t filebrowse.ITimelapse) int {
+	rawCount := f.EndFrame + 1 - f.StartFrame
+	if rawCount <= 0 {
+		return 0
+	}
+	if f.ExtractIntervalSec > 0 {
+		fps := f.SourceFPS
+		if fps <= 0 && t != nil {
+			fps = t.View().SourceFPS
+		}
+		if fps > 0 {
+			durSec := float64(rawCount) / fps
+			n := int(math.Floor(durSec/f.ExtractIntervalSec+1e-9)) + 1
+			if n < 1 {
+				n = 1
+			}
+			if n > rawCount {
+				n = rawCount
+			}
+			return n
+		}
+	}
+	if f.Skip > 1 {
+		return rawCount / f.Skip
+	}
+	return rawCount
 }
 
 func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) error {
@@ -123,6 +181,28 @@ func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) erro
 	if f.Skip < 0 || f.Skip >= (f.EndFrame-f.StartFrame) {
 		return fmt.Errorf("invalid skip value %d", f.Skip)
 	}
+	if f.ExtractIntervalSec < 0 || math.IsNaN(f.ExtractIntervalSec) || math.IsInf(f.ExtractIntervalSec, 0) {
+		return fmt.Errorf("invalid frame extraction interval")
+	}
+	if f.ExtractIntervalSec > 0 {
+		if t.Kind() != filebrowse.KindVideo {
+			return fmt.Errorf("time-based frame extraction is only supported for video inputs")
+		}
+		if f.Skip > 1 {
+			return fmt.Errorf("cannot combine time-based frame extraction with frame skip")
+		}
+		view := t.View()
+		if view.SourceFPS > 0 {
+			f.SourceFPS = view.SourceFPS
+		}
+		if f.expectedSourceFrames(t) < 2 {
+			return fmt.Errorf("extraction interval is too large for the selected range; choose a shorter interval")
+		}
+	} else if t.Kind() == filebrowse.KindVideo {
+		if view := t.View(); view.SourceFPS > 0 {
+			f.SourceFPS = view.SourceFPS
+		}
+	}
 
 	outp, err := f.GetOutputProfile()
 	if err != nil {
@@ -135,15 +215,20 @@ func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) erro
 	}
 
 	r := f.GetRegion()
-	if r.Dx() < outp.Width || r.Dy() < outp.Height {
+	outW, outH := outp.ResolveDimensions(r)
+	if outp.IsOriginal() {
+		if outW < minOriginalOutputDim || outH < minOriginalOutputDim {
+			return fmt.Errorf("selected region must be at least %d x %d", minOriginalOutputDim, minOriginalOutputDim)
+		}
+	} else if r.Dx() < outp.Width || r.Dy() < outp.Height {
 		return fmt.Errorf("selected region must be at least %d x %d", outp.Width, outp.Height)
 	}
-	ir, err := getSampleImageBounds(ctx, t, f.StartFrame)
+
+	origW, origH, err := t.FrameDimensions(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to load sample frame: %v", err)
 	}
-
-	ir = process.SizeAfterRotate(ir, rot)
+	ir := process.SizeAfterRotate(image.Rect(0, 0, origW, origH), rot)
 	if !(r.Min.X >= ir.Min.X && r.Min.Y >= ir.Min.Y &&
 		r.Min.X <= ir.Max.X && r.Min.Y <= ir.Max.Y &&
 		r.Max.X >= ir.Min.X && r.Max.Y >= ir.Min.Y &&
@@ -156,7 +241,7 @@ func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) erro
 	}
 
 	if f.Stack {
-		smax := (f.EndFrame - f.StartFrame + 1) / f.GetSkip()
+		smax := f.expectedSourceFrames(t)
 		if !process.IsValidEffectMode(f.StackMode) {
 			return fmt.Errorf("invalid stack mode %v", f.StackMode)
 		}
@@ -189,25 +274,34 @@ func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) erro
 		if err != nil {
 			return err
 		}
-		if est := eff.EstimateMemoryBytes(outp.Width, outp.Height); est > MaxEffectMemoryBytes {
+		if est := eff.EstimateMemoryBytes(outW, outH); est > MaxEffectMemoryBytes {
 			if f.StackMode == process.EffectMotionBlurAvg {
 				return fmt.Errorf(
 					"this frame window (%d) is too large for %dx%d processing; try a smaller window or switch to Smooth ND",
-					f.StackWindow, outp.Width, outp.Height,
+					f.StackWindow, outW, outH,
 				)
 			}
 			return fmt.Errorf(
 				"this frame window (%d) is too large for %dx%d processing; try a smaller window",
-				f.StackWindow, outp.Width, outp.Height,
+				f.StackWindow, outW, outH,
 			)
 		}
 	}
 
-	if _, err := os.Stat(t.GetOutputFullPath(f.GetFilename())); err == nil {
+	outFullPath := t.GetOutputFullPath(f.GetFilename())
+	for _, src := range t.SourcePaths() {
+		if sameLocalPath(outFullPath, src) {
+			return fmt.Errorf("output file %v cannot overwrite a source video file", f.GetFilename())
+		}
+	}
+	if _, err := os.Stat(outFullPath); err == nil {
 		return fmt.Errorf("the output file %v already exists", f.GetFilename())
 	}
 
 	if f.RenameOnly {
+		if t.Kind() != filebrowse.KindImages {
+			return fmt.Errorf("rename-only mode is only supported for image sequences")
+		}
 		if f.Stack {
 			return fmt.Errorf("Stacking unsupported with rename")
 		}
@@ -249,11 +343,8 @@ func (f *baseConfig) GetFPS() int {
 	return 60
 }
 
-func (f *baseConfig) GetExpectedFrames() int {
-	frames := f.EndFrame + 1 - f.StartFrame
-	if f.Skip > 1 {
-		frames = frames / f.Skip
-	}
+func (f *baseConfig) GetExpectedFrames(t filebrowse.ITimelapse) int {
+	frames := f.expectedSourceFrames(t)
 	if f.Stack {
 		eff, err := process.BuildEffect(process.EffectConfig{
 			Mode:   f.StackMode,

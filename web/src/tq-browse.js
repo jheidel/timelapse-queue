@@ -9,7 +9,13 @@ import '@material/web/progress/circular-progress.js';
 import { sharedStyles } from './styles/shared-styles.js';
 import './components/tq-icon.js';
 import { fetchDirectory, fetchTimelapse, imageUrl } from './api.js';
-import { formatDuration, formatProfileName } from './format.js';
+import {
+  formatDuration,
+  formatProfileName,
+  formatTimestamp,
+  formatVideoResolution,
+  formatFileSize,
+} from './format.js';
 import { getEffectById } from './effects.js';
 import { getRecentCommonDirectory, getLastJobConfig, normalizeDirPath } from './recent.js';
 import { navigate } from './router.js';
@@ -22,6 +28,7 @@ export class Browse extends LitElement {
     timelapseSummary: { type: Object },
     recentCommon: { type: Object },
     lastJob: { type: Object },
+    showRenderedOutputs: { type: Boolean },
     loading: { type: Boolean },
     error: { type: String },
   };
@@ -34,6 +41,7 @@ export class Browse extends LitElement {
     this.timelapseSummary = null;
     this.recentCommon = { dir: '', count: 0 };
     this.lastJob = null;
+    this.showRenderedOutputs = false;
     this.loading = false;
     this.error = '';
   }
@@ -54,6 +62,7 @@ export class Browse extends LitElement {
       const resp = await fetchDirectory(path);
       this.path = path;
       this.response = resp;
+      this.showRenderedOutputs = false;
     } catch (err) {
       if (fallbackToRoot && path) {
         await this._loadDirectory('');
@@ -607,6 +616,58 @@ export class Browse extends LitElement {
         --tq-icon-size: 14px;
       }
 
+      .media-type-chip {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 8px 3px 6px;
+        border-radius: var(--tq-radius-pill);
+        background-color: rgba(20, 22, 26, 0.78);
+        color: #ffffff;
+        font-size: 11px;
+        font-weight: 600;
+        backdrop-filter: blur(4px);
+      }
+
+      .media-type-chip tq-icon {
+        --tq-icon-size: 14px;
+      }
+
+      .rendered-toggle-row {
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        margin-top: 16px;
+      }
+
+      .rendered-toggle-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border: 1px solid var(--md-sys-color-outline-variant);
+        border-radius: var(--tq-radius-pill);
+        background: transparent;
+        color: var(--md-sys-color-on-surface-variant);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 120ms ease, color 120ms ease;
+      }
+
+      .rendered-toggle-btn:hover {
+        background-color: var(--md-sys-color-surface-container-low);
+        color: var(--md-sys-color-on-surface);
+      }
+
+      .rendered-toggle-btn tq-icon {
+        --tq-icon-size: 15px;
+      }
+
       .timelapse-body {
         padding: 12px 14px 14px 14px;
         display: flex;
@@ -801,11 +862,46 @@ export class Browse extends LitElement {
     return segs[segs.length - 1] || '';
   }
 
+  _isVideoItem(item) {
+    return item?.Kind === 'video';
+  }
+
+  _itemSubtitle(item) {
+    if (!this._isVideoItem(item)) {
+      return `${item.Count} ${item.Count === 1 ? 'image' : 'images'} · ${formatDuration(item.Count, 60)} at 60 fps`;
+    }
+    if (item.Probed && item.DurationSec > 0) {
+      const parts = [formatTimestamp(item.DurationSec)];
+      if (item.SourceFPS > 0) {
+        parts.push(`${Math.round(item.SourceFPS)} fps`);
+      }
+      const res = formatVideoResolution(item.Width, item.Height);
+      if (res) {
+        parts.push(res);
+      }
+      return parts.join(' · ');
+    }
+    const sz = formatFileSize(item.FileSize);
+    return sz ? `Video · ${sz}` : 'Video';
+  }
+
+  _selectedItemMeta(item) {
+    if (!this._isVideoItem(item)) {
+      return `${item.Count} ${item.Count === 1 ? 'image' : 'images'}`;
+    }
+    if (item.Probed && item.DurationSec > 0) {
+      const fpsStr = item.SourceFPS > 0 ? ` · ${Math.round(item.SourceFPS)} fps` : '';
+      return `${formatTimestamp(item.DurationSec)}${fpsStr}`;
+    }
+    return 'Video';
+  }
+
   _renderTimelapseCard(item, { dir = null } = {}) {
     const selectedCount = this._selectedCountFor(item.Path);
     const subdirCount = dir?.SubdirCount || 0;
+    const isVideo = this._isVideoItem(item);
     return html`
-      <div class="timelapse ${dir ? 'is-folder-card' : ''} ${selectedCount > 0 ? 'is-selected' : ''}">
+      <div class="timelapse ${dir ? 'is-folder-card' : ''} ${isVideo ? 'is-video-card' : ''} ${selectedCount > 0 ? 'is-selected' : ''}">
         ${dir
           ? html`
               <button
@@ -844,6 +940,14 @@ export class Browse extends LitElement {
               loading="lazy"
             >
           </a>
+          ${isVideo
+            ? html`
+                <span class="media-type-chip">
+                  <tq-icon name="videocam"></tq-icon>
+                  ${item.IsRenderedOutput ? 'Rendered' : 'Video'}
+                </span>
+              `
+            : ''}
           ${selectedCount > 0
             ? html`
                 <span class="added-chip">
@@ -856,9 +960,7 @@ export class Browse extends LitElement {
         <div class="timelapse-body">
           <div class="timelapse-meta">
             <div class="timelapse-name">${item.Name}</div>
-            <div class="timelapse-count">
-              ${item.Count} ${item.Count === 1 ? 'image' : 'images'} · ${formatDuration(item.Count, 60)} at 60 fps
-            </div>
+            <div class="timelapse-count">${this._itemSubtitle(item)}</div>
           </div>
           <div class="timelapse-action">
             <md-filled-tonal-button
@@ -878,9 +980,23 @@ export class Browse extends LitElement {
     const parents = this.response?.Parents || [];
     const dirs = this.response?.Dirs || [];
     const timelapses = this.response?.Timelapses || [];
-    const previewDirs = dirs.filter((d) => d.TimelapseCount === 1 && d.Timelapse);
-    const navDirs = dirs.filter((d) => !(d.TimelapseCount === 1 && d.Timelapse));
+    const allVideos = this.response?.Videos || [];
+    const sourceVideos = allVideos.filter((v) => !v.IsRenderedOutput);
+    const renderedVideos = allVideos.filter((v) => v.IsRenderedOutput);
+    const visibleVideos = this.showRenderedOutputs ? allVideos : sourceVideos;
+
+    const isPreviewDir = (d) =>
+      (d.TimelapseCount === 1 && !d.VideoCount && d.Timelapse) ||
+      (!d.TimelapseCount && d.VideoCount === 1 && d.Video);
+    const previewDirs = dirs.filter(isPreviewDir);
+    const navDirs = dirs.filter((d) => !isPreviewDir(d));
+    const hasSubfolderVideos = previewDirs.some((d) => Boolean(d.Video));
+
+    const hasSelectedVideo = this.parts.some((p) => this._isVideoItem(p));
     const totalCount = this.timelapseSummary?.Count ?? this.parts.reduce((s, p) => s + (p.Count || 0), 0);
+    const totalVideoDur =
+      this.timelapseSummary?.DurationSec ??
+      this.parts.reduce((s, p) => s + (Number(p.DurationSec) || 0), 0);
     const rootLabel = this._rootLabel();
 
     const commonDir = this.recentCommon?.dir || '';
@@ -906,7 +1022,7 @@ export class Browse extends LitElement {
               <span class="step-badge">1</span>
               <div>
                 <h1>Select a Timelapse Part</h1>
-                <p class="subtitle">Browse directories and choose one or more image sequences.</p>
+                <p class="subtitle">Browse directories and choose one or more image sequences or videos.</p>
               </div>
             </div>
           </div>
@@ -973,16 +1089,25 @@ export class Browse extends LitElement {
                         <div class="files dirs">
                           ${navDirs.map((item) => {
                             const seqCount = item.TimelapseCount || 0;
+                            const videoCount = item.VideoCount || 0;
+                            const mediaCount = seqCount + videoCount;
                             const subCount = item.SubdirCount || 0;
                             const badgeText =
-                              seqCount > 1
-                                ? `${seqCount} sequences`
-                                : subCount > 0
-                                  ? `${subCount} ${subCount === 1 ? 'folder' : 'folders'}`
-                                  : '';
+                              seqCount > 0 && videoCount > 0
+                                ? `${mediaCount} items`
+                                : seqCount > 1
+                                  ? `${seqCount} sequences`
+                                  : videoCount > 1
+                                    ? `${videoCount} videos`
+                                    : subCount > 0
+                                      ? `${subCount} ${subCount === 1 ? 'folder' : 'folders'}`
+                                      : '';
                             const titleParts = [];
-                            if (seqCount > 1) {
-                              titleParts.push(`${seqCount} image sequences`);
+                            if (seqCount > 0) {
+                              titleParts.push(`${seqCount} ${seqCount === 1 ? 'image sequence' : 'image sequences'}`);
+                            }
+                            if (videoCount > 0) {
+                              titleParts.push(`${videoCount} ${videoCount === 1 ? 'video' : 'videos'}`);
                             }
                             if (subCount > 0) {
                               titleParts.push(`${subCount} ${subCount === 1 ? 'subfolder' : 'subfolders'}`);
@@ -1001,7 +1126,7 @@ export class Browse extends LitElement {
                                   <tq-icon name="folder"></tq-icon>
                                   <span>${item.Name}</span>
                                   ${badgeText
-                                    ? html`<span class="dir-badge ${seqCount > 1 ? 'is-multi' : ''}">${badgeText}</span>`
+                                    ? html`<span class="dir-badge ${mediaCount > 1 ? 'is-multi' : ''}">${badgeText}</span>`
                                     : ''}
                                 </button>
                               </div>
@@ -1024,35 +1149,68 @@ export class Browse extends LitElement {
                     `
                   : ''}
 
-                ${previewDirs.length > 0
+                ${visibleVideos.length > 0
                   ? html`
                       ${navDirs.length > 0 || timelapses.length > 0 ? html`<md-divider></md-divider>` : ''}
                       <div class="section-block">
-                        <div class="section-label">Subfolder Sequences</div>
-                        <p class="section-hint">
-                          Folders with one image sequence. Preview and add directly, or click a folder header to open it.
-                        </p>
-                        <div class="files timelapses subfolder-timelapses">
-                          ${previewDirs.map((dir) => this._renderTimelapseCard(dir.Timelapse, { dir }))}
+                        <div class="section-label">Videos</div>
+                        <div class="files timelapses video-list">
+                          ${visibleVideos.map((item) => this._renderTimelapseCard(item))}
                         </div>
                       </div>
                     `
                   : ''}
 
-                ${timelapses.length === 0 && previewDirs.length === 0
+                ${previewDirs.length > 0
+                  ? html`
+                      ${navDirs.length > 0 || timelapses.length > 0 || visibleVideos.length > 0 ? html`<md-divider></md-divider>` : ''}
+                      <div class="section-block">
+                        <div class="section-label">${hasSubfolderVideos ? 'Subfolder Media' : 'Subfolder Sequences'}</div>
+                        <p class="section-hint">
+                          ${hasSubfolderVideos
+                            ? 'Folders with one image sequence or video. Preview and add directly, or click a folder header to open it.'
+                            : 'Folders with one image sequence. Preview and add directly, or click a folder header to open it.'}
+                        </p>
+                        <div class="files timelapses subfolder-timelapses">
+                          ${previewDirs.map((dir) => this._renderTimelapseCard(dir.Timelapse || dir.Video, { dir }))}
+                        </div>
+                      </div>
+                    `
+                  : ''}
+
+                ${timelapses.length === 0 && visibleVideos.length === 0 && previewDirs.length === 0
                   ? html`
                       ${navDirs.length > 0 ? html`<md-divider></md-divider>` : ''}
                       <div class="section-block">
-                        <div class="section-label">Image Sequences</div>
+                        <div class="section-label">Media</div>
                         <div class="empty-state">
                           <tq-icon name="photo_library"></tq-icon>
                           <div class="empty-state-title">No timelapses in this directory</div>
                           <p class="supporting-text">
                             ${navDirs.length > 0
-                              ? 'Open a folder above to locate an image sequence.'
-                              : 'No folders or image sequences were found here.'}
+                              ? 'Open a folder above to locate an image sequence or video.'
+                              : 'No folders, image sequences, or videos were found here.'}
                           </p>
                         </div>
+                      </div>
+                    `
+                  : ''}
+
+                ${renderedVideos.length > 0
+                  ? html`
+                      <div class="rendered-toggle-row">
+                        <button
+                          type="button"
+                          class="rendered-toggle-btn"
+                          @click="${() => { this.showRenderedOutputs = !this.showRenderedOutputs; }}"
+                        >
+                          <tq-icon name="${this.showRenderedOutputs ? 'visibility_off' : 'visibility'}"></tq-icon>
+                          <span>
+                            ${this.showRenderedOutputs
+                              ? `Hide ${renderedVideos.length} rendered ${renderedVideos.length === 1 ? 'video' : 'videos'}`
+                              : `Show ${renderedVideos.length} rendered ${renderedVideos.length === 1 ? 'video' : 'videos'}`}
+                          </span>
+                        </button>
                       </div>
                     `
                   : ''}
@@ -1079,7 +1237,7 @@ export class Browse extends LitElement {
                   <div class="sidebar-empty">
                     <tq-icon name="playlist_add"></tq-icon>
                     <p class="supporting-text">
-                      Add one or more image sequences to start a timelapse job. You can combine parts across folders.
+                      Add one or more image sequences or videos to start a timelapse job. You can combine parts across folders.
                     </p>
                   </div>
                 `
@@ -1105,7 +1263,7 @@ export class Browse extends LitElement {
                               ${item.Name}
                             </div>
                             <div class="timelapse-count">
-                              ${folderLabel ? html`<span class="selected-folder">${folderLabel}</span> · ` : ''}${item.Count} ${item.Count === 1 ? 'image' : 'images'}
+                              ${folderLabel ? html`<span class="selected-folder">${folderLabel}</span> · ` : ''}${this._selectedItemMeta(item)}
                             </div>
                           </div>
                           <md-icon-button
@@ -1123,6 +1281,30 @@ export class Browse extends LitElement {
                   <md-divider></md-divider>
 
                   ${(() => {
+                    if (hasSelectedVideo) {
+                      return html`
+                        <div class="duration-callout">
+                          <div class="duration-callout-top">
+                            <span class="duration-callout-label">
+                              <tq-icon name="videocam"></tq-icon>
+                              Source Video
+                            </span>
+                            <span class="duration-callout-fps">${this.parts.length} ${this.parts.length === 1 ? 'clip' : 'clips'}</span>
+                          </div>
+                          <div class="duration-callout-main">
+                            <span class="duration-callout-value">
+                              ${totalVideoDur > 0 ? formatTimestamp(totalVideoDur) : 'Video'}
+                            </span>
+                            <span class="duration-callout-frames">
+                              ${totalCount > 0 ? `${totalCount.toLocaleString()} source frames` : ''}
+                            </span>
+                          </div>
+                          <div class="duration-callout-note">
+                            Choose how often to extract frames on the next screen.
+                          </div>
+                        </div>
+                      `;
+                    }
                     const estSecs = totalCount / 60;
                     const isShort = totalCount > 0 && estSecs < 3;
                     return html`

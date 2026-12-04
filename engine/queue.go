@@ -245,6 +245,21 @@ func (q *JobQueue) deleteJobFiles(ID int) error {
 		if !strings.HasSuffix(strings.ToLower(mp4Path), ".mp4") || !strings.HasSuffix(strings.ToLower(logPath), ".mp4.log") {
 			return fmt.Errorf("refusing to delete unexpected output paths for job %v", ID)
 		}
+		if j.Timelapse != nil {
+			for _, src := range j.Timelapse.SourcePaths() {
+				if sameLocalPath(mp4Path, src) {
+					return fmt.Errorf("refusing to delete source input video for job %v", ID)
+				}
+			}
+		} else if q.browser != nil {
+			if cfg, ok := j.Config.(*baseConfig); ok && cfg.Path != "" {
+				for _, part := range strings.Split(cfg.Path, ",") {
+					if fullSrc, err := q.browser.GetFullPath(part); err == nil && sameLocalPath(mp4Path, fullSrc) {
+						return fmt.Errorf("refusing to delete source input video for job %v", ID)
+					}
+				}
+			}
+		}
 		if q.browser != nil {
 			if q.browser.MultiDrive {
 				if !filepath.IsAbs(mp4Path) || !filepath.IsAbs(logPath) {
@@ -487,7 +502,7 @@ func (q *JobQueue) toJSON() *jsonResp {
 			stopCopy := j.stop
 			j.CompletedAt = &stopCopy
 		}
-		j.ExpectedFrames = j.Config.GetExpectedFrames()
+		j.ExpectedFrames = j.Config.GetExpectedFrames(j.Timelapse)
 		j.OutputSystemPath = ""
 		if j.State == StateDone && !j.Config.GetConvertOptions().RenameOnly {
 			if q.LocalFS && q.browser != nil {

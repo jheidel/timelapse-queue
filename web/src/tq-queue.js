@@ -21,7 +21,7 @@ import {
   imageUrl,
   logUrl,
 } from './api.js';
-import { formatProfileName, formatRelativeTime, formatDateTime } from './format.js';
+import { formatProfileName, formatRelativeTime, formatDateTime, formatInterval } from './format.js';
 import { saveSetupPreset } from './recent.js';
 import { navigate } from './router.js';
 
@@ -1629,7 +1629,16 @@ export class Queue extends LitElement {
               ? html`<div class="job-meta">${formatProfileName(item.Config.OutputProfileName)}</div>`
               : ''}
             <div class="job-meta">
-              ${item.TimelapseName} · ${item.ExpectedFrames} images
+              ${(() => {
+                const isVideoJob =
+                  item.Timelapse?.Kind === 'video' || Number(item.Config?.ExtractIntervalSec) > 0;
+                const unit = isVideoJob ? 'frames' : 'images';
+                const intervalNote =
+                  Number(item.Config?.ExtractIntervalSec) > 0
+                    ? ` · every ${formatInterval(item.Config.ExtractIntervalSec)}`
+                    : '';
+                return `${item.TimelapseName} · ${item.ExpectedFrames} ${unit}${intervalNote}`;
+              })()}
             </div>
           </div>
         </div>

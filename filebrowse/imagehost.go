@@ -1,15 +1,9 @@
 package filebrowse
 
 import (
-	"fmt"
-	"image"
-	"io"
+	"context"
 	"net/http"
-	"os"
 	"strconv"
-
-	"github.com/nfnt/resize"
-	"github.com/pixiv/go-libjpeg/jpeg"
 )
 
 const (
@@ -20,7 +14,7 @@ type ImageHost struct {
 	Browser *FileBrowser
 }
 
-func (h *ImageHost) writeImage(rel string, idx string, thumb bool, w http.ResponseWriter) error {
+func (h *ImageHost) writeImage(ctx context.Context, rel string, idx string, thumb bool, w http.ResponseWriter) error {
 	var err error
 	i := 0
 	if idx != "" {
@@ -35,44 +29,7 @@ func (h *ImageHost) writeImage(rel string, idx string, thumb bool, w http.Respon
 		return err
 	}
 
-	count := t.ImageCount()
-	if i < 0 || i >= count {
-		return fmt.Errorf("index out of timelapse range %d to %d", 0, count-1)
-	}
-
-	imf, err := os.Open(t.GetPathForIndex(i))
-	if err != nil {
-		return err
-	}
-	defer imf.Close()
-
-	if !thumb {
-		_, err := io.Copy(w, imf)
-		if err != nil {
-			return err
-		}
-		return nil
-	}
-
-	// Downsample prior to resize.
-	r := image.Rectangle{
-		Min: image.Point{X: 0, Y: 0},
-		Max: image.Point{X: ThumbSize, Y: ThumbSize},
-	}
-	im, err := jpeg.Decode(imf, &jpeg.DecoderOptions{ScaleTarget: r})
-	if err != nil {
-		return err
-	}
-
-	im = resize.Thumbnail(ThumbSize, ThumbSize, im, resize.Bilinear)
-
-	w.Header().Set("Content-Type", "image/jpeg")
-	err = jpeg.Encode(w, im, &jpeg.EncoderOptions{Quality: 90})
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return t.WriteFrameJPEG(ctx, i, thumb, w)
 }
 
 func (h *ImageHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +41,10 @@ func (h *ImageHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	idx := r.Form.Get("index")
 	thumb := r.Form.Get("thumb") != ""
 	w.Header().Set("Content-Type", "image/jpeg")
-	if err := h.writeImage(rel, idx, thumb, w); err != nil {
+	if err := h.writeImage(r.Context(), rel, idx, thumb, w); err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }

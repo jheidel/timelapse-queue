@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,13 @@ const (
 
 	// maxChildScanWorkers bounds concurrent 1-level child directory scans.
 	maxChildScanWorkers = 8
+
+	// maxVideoProbeWorkers bounds concurrent FFmpeg metadata probes during Browse.
+	maxVideoProbeWorkers = 4
+
+	// browseProbeBudget caps total time spent probing uncached videos in a single
+	// /filebrowser request so folders with dozens of videos still open quickly.
+	browseProbeBudget = 1500 * time.Millisecond
 )
 
 var (
@@ -55,22 +63,32 @@ type FileBrowser struct {
 
 	// listCache is the cache used for (possibly expensive) file list operations
 	listCache *cache.Cache
+
+	// videoProbeCache caches FFmpeg metadata probes keyed by (path, size, mtime).
+	videoProbeCache *cache.Cache
+
+	// videoThumbCache caches generated JPEG thumbnails for video files.
+	videoThumbCache *byteLRUCache
 }
 
 func NewFileBrowser(root string) *FileBrowser {
 	c := cache.New(FilesystemCacheDuration, 5*time.Minute)
 	return &FileBrowser{
-		Root:      root,
-		listCache: c,
+		Root:            root,
+		listCache:       c,
+		videoProbeCache: cache.New(videoProbeCacheTTL, 10*time.Minute),
+		videoThumbCache: newByteLRUCache(videoThumbCacheMaxBytes),
 	}
 }
 
 type Directory struct {
-	Name           string     `json:"Name"`
-	Path           string     `json:"Path"`
-	TimelapseCount int        `json:"TimelapseCount,omitempty"`
-	SubdirCount    int        `json:"SubdirCount,omitempty"`
-	Timelapse      *Timelapse `json:"Timelapse,omitempty"`
+	Name           string          `json:"Name"`
+	Path           string          `json:"Path"`
+	TimelapseCount int             `json:"TimelapseCount,omitempty"`
+	VideoCount     int             `json:"VideoCount,omitempty"`
+	SubdirCount    int             `json:"SubdirCount,omitempty"`
+	Timelapse      *Timelapse      `json:"Timelapse,omitempty"`
+	Video          *VideoTimelapse `json:"Video,omitempty"`
 }
 type Response struct {
 	OpenPathPrefix string `json:"OpenPathPrefix,omitempty"`
@@ -79,6 +97,7 @@ type Response struct {
 	Parents        []*Directory
 	Dirs           []*Directory
 	Timelapses     []*Timelapse
+	Videos         []*VideoTimelapse `json:"Videos,omitempty"`
 }
 
 func isWithinRoot(root, candidate string) bool {
@@ -184,7 +203,7 @@ func (f *FileBrowser) GetFullPath(p string) (string, error) {
 	return b, nil
 }
 
-func (f *FileBrowser) getSingleTimelapse(p string) (*Timelapse, error) {
+func (f *FileBrowser) getSingleTimelapse(p string) (ITimelapse, error) {
 	clean := filepath.ToSlash(p)
 	dir, name := path.Split(clean)
 
@@ -196,6 +215,14 @@ func (f *FileBrowser) getSingleTimelapse(p string) (*Timelapse, error) {
 	for _, t := range contents.Timelapses {
 		if t.Name == name {
 			return t, nil
+		}
+	}
+	for _, v := range contents.Videos {
+		if v.Name == name {
+			if err := v.ensureProbed(context.Background()); err != nil {
+				return nil, fmt.Errorf("failed to inspect video %v: %w", name, err)
+			}
+			return v, nil
 		}
 	}
 	return nil, fmt.Errorf("timelapse %v not found in %v", name, dir)
@@ -267,7 +294,7 @@ func (f *FileBrowser) scanDir(p string) (*Response, error) {
 		}
 		return filepath.ToSlash(rel), nil
 	}
-	if err := f.populateEntries(r, entries, filepath.ToSlash(p), relFor); err != nil {
+	if err := f.populateEntries(r, b, entries, filepath.ToSlash(p), relFor); err != nil {
 		return nil, err
 	}
 
@@ -337,7 +364,7 @@ func (f *FileBrowser) scanMultiDriveDir(p string) (*Response, error) {
 	relFor := func(name string) (string, error) {
 		return formatDriveAPIPath(drive, append(append([]string(nil), parts...), name)), nil
 	}
-	if err := f.populateEntries(r, entries, parentWithSlash, relFor); err != nil {
+	if err := f.populateEntries(r, b, entries, parentWithSlash, relFor); err != nil {
 		return nil, err
 	}
 
@@ -369,8 +396,15 @@ func (f *FileBrowser) readDirCached(absDir string) ([]os.DirEntry, error) {
 	return v, nil
 }
 
-func (f *FileBrowser) populateEntries(r *Response, entries []os.DirEntry, parentPath string, relFor func(string) (string, error)) error {
+func (f *FileBrowser) populateEntries(r *Response, absDir string, entries []os.DirEntry, parentPath string, relFor func(string) (string, error)) error {
 	tmap := make(map[tkey]*Timelapse)
+
+	entryNames := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			entryNames[strings.ToLower(entry.Name())] = true
+		}
+	}
 
 	for _, entry := range entries {
 		if excludeRE.MatchString(entry.Name()) {
@@ -387,6 +421,24 @@ func (f *FileBrowser) populateEntries(r *Response, entries []os.DirEntry, parent
 			})
 			continue
 		}
+
+		if IsVideoFilename(entry.Name()) {
+			absPath := filepath.Join(absDir, entry.Name())
+			size, modTime := statEntry(entry, absPath)
+			r.Videos = append(r.Videos, &VideoTimelapse{
+				Name:             entry.Name(),
+				Path:             rel,
+				ParentPath:       parentPath,
+				KindField:        KindVideo,
+				FileSize:         size,
+				IsRenderedOutput: isRenderedOutputVideo(entry.Name(), entryNames),
+				absPath:          absPath,
+				modTime:          modTime,
+				browser:          f,
+			})
+			continue
+		}
+
 		ms := timelapseRE.FindStringSubmatch(entry.Name())
 		if ms == nil || len(ms) != 4 {
 			continue
@@ -457,16 +509,114 @@ func (f *FileBrowser) populateEntries(r *Response, entries []os.DirEntry, parent
 		// And include in the final output set of timelapses.
 		r.Timelapses = append(r.Timelapses, t)
 	}
+
+	if len(r.Videos) > 1 {
+		sort.Slice(r.Videos, func(i, j int) bool {
+			if r.Videos[i].IsRenderedOutput != r.Videos[j].IsRenderedOutput {
+				return !r.Videos[i].IsRenderedOutput
+			}
+			return strings.ToLower(r.Videos[i].Name) < strings.ToLower(r.Videos[j].Name)
+		})
+	}
 	return nil
 }
 
+// probeVideosWithBudget probes video files concurrently up to budget, using
+// cached probe entries without counting against the time budget. Files that
+// fail probing (corrupt, audio-only, or actively being written) are filtered
+// out; files not yet reached when the budget expires remain listed with
+// Probed=false and are probed lazily when opened.
+func (f *FileBrowser) probeVideosWithBudget(ctx context.Context, videos []*VideoTimelapse, budget time.Duration) []*VideoTimelapse {
+	if len(videos) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// Track status per video: 0 = unprobed/keep, 1 = probed ok, -1 = invalid/drop.
+	status := make([]int, len(videos))
+	var uncached []int
+
+	for i, v := range videos {
+		key := videoProbeCacheKey(v.absPath, v.FileSize, v.modTime)
+		if f.videoProbeCache != nil {
+			if cached, found := f.videoProbeCache.Get(key); found {
+				entry := cached.(videoProbeCacheEntry)
+				if entry.err != nil {
+					status[i] = -1
+				} else {
+					v.applyMeta(entry.meta)
+					status[i] = 1
+				}
+				continue
+			}
+		}
+		uncached = append(uncached, i)
+	}
+
+	if len(uncached) > 0 && budget > 0 {
+		probeCtx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+
+		workers := maxVideoProbeWorkers
+		if len(uncached) < workers {
+			workers = len(uncached)
+		}
+		jobs := make(chan int, len(uncached))
+		for _, idx := range uncached {
+			jobs <- idx
+		}
+		close(jobs)
+
+		var wg sync.WaitGroup
+		for wi := 0; wi < workers; wi++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					if probeCtx.Err() != nil {
+						return
+					}
+					v := videos[idx]
+					meta, err := f.probeVideo(probeCtx, v.absPath, v.FileSize, v.modTime)
+					if err != nil {
+						// Do not drop files solely because the browse budget ran out.
+						if probeCtx.Err() != nil {
+							return
+						}
+						status[idx] = -1
+						continue
+					}
+					v.applyMeta(meta)
+					status[idx] = 1
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	out := make([]*VideoTimelapse, 0, len(videos))
+	for i, v := range videos {
+		if status[i] >= 0 {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // listPath lists a directory and peeks one level into each direct subdirectory
-// so single-sequence folders can be previewed and added from the parent view.
+// so single-sequence and single-video folders can be previewed from the parent view.
 func (f *FileBrowser) listPath(ctx context.Context, p string) (*Response, error) {
 	r, err := f.scanDir(p)
 	if err != nil {
 		return nil, err
 	}
+
+	if len(r.Videos) > 0 {
+		r.Videos = f.probeVideosWithBudget(ctx, r.Videos, browseProbeBudget)
+	}
+
 	if len(r.Dirs) == 0 {
 		return r, nil
 	}
@@ -508,10 +658,27 @@ func (f *FileBrowser) listPath(ctx context.Context, p string) (*Response, error)
 				log.Debugf("Skipping child directory preview for %v: %v", d.Path, err)
 				return
 			}
+
+			// Ignore previously rendered output videos (sibling .log) during
+			// parent subfolder peeking so source-sequence folders keep their
+			// subfolder preview card after rendering.
+			var sourceVideos []*VideoTimelapse
+			for _, v := range child.Videos {
+				if !v.IsRenderedOutput {
+					sourceVideos = append(sourceVideos, v)
+				}
+			}
+			if len(sourceVideos) > 0 {
+				sourceVideos = f.probeVideosWithBudget(ctx, sourceVideos, 500*time.Millisecond)
+			}
+
 			d.TimelapseCount = len(child.Timelapses)
+			d.VideoCount = len(sourceVideos)
 			d.SubdirCount = len(child.Dirs)
-			if len(child.Timelapses) == 1 {
+			if len(child.Timelapses) == 1 && len(sourceVideos) == 0 {
 				d.Timelapse = child.Timelapses[0]
+			} else if len(child.Timelapses) == 0 && len(sourceVideos) == 1 && sourceVideos[0].Probed {
+				d.Video = sourceVideos[0]
 			}
 		}(dir)
 	}

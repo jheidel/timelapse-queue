@@ -112,17 +112,15 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 		return err
 	}
 
-	// TODO: maybe use a filter chain in config to apply this sort of logic.
-	start, end := config.GetStartEnd()
-	skip := config.GetSkip()
-	imagec, imerrc := filebrowse.Images(ctx, timelapse, start, end, skip)
+	imagec, imerrc := timelapse.OpenFrameStream(ctx, config.GetStreamOptions())
 
+	outW, outH := outp.ResolveDimensions(config.GetRegion())
 	transform := process.Transform{
 		Crop: &process.Crop{
 			Region: config.GetRegion(),
 		},
 		Resize: &process.Resizer{
-			Size: image.Point{X: outp.Width, Y: outp.Height},
+			Size: image.Point{X: outW, Y: outH},
 		},
 	}
 	if deg := config.GetRotate(); deg != 0 {
@@ -278,7 +276,17 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 				log.Errorf("Failed to convert frame number %s to int", m[1])
 				continue
 			}
-			pct := 100 * i / config.GetExpectedFrames()
+			expected := config.GetExpectedFrames(timelapse)
+			pct := 0
+			if expected > 0 {
+				pct = 100 * i / expected
+				if pct > 100 {
+					pct = 100
+				}
+				if pct < 0 {
+					pct = 0
+				}
+			}
 			select {
 			case progress <- pct:
 			case <-ctx.Done():

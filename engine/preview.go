@@ -6,11 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	stdjpeg "image/jpeg"
 	"math"
 	"net/http"
-	"os"
-	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -34,21 +31,22 @@ const (
 )
 
 type previewRequest struct {
-	Path            string
-	X, Y            int
-	Width, Height   int
-	Rotate          int
-	StartFrame      int
-	EndFrame        int
-	Skip            int
-	PreviewFrame    int
-	Stack           bool
-	StackWindow     int
-	StackSkipCount  int
-	StackMode       string
-	EffectParams    map[string]float64
-	Deflicker       bool
-	CompareOriginal bool
+	Path               string
+	X, Y               int
+	Width, Height      int
+	Rotate             int
+	StartFrame         int
+	EndFrame           int
+	Skip               int
+	ExtractIntervalSec float64
+	PreviewFrame       int
+	Stack              bool
+	StackWindow        int
+	StackSkipCount     int
+	StackMode          string
+	EffectParams       map[string]float64
+	Deflicker          bool
+	CompareOriginal    bool
 }
 
 type previewCacheKey struct {
@@ -167,49 +165,21 @@ func (h *PreviewHandler) frameCache() *previewFrameCache {
 	return h.cache
 }
 
-func readJPEGDimensions(path string) (int, int, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer f.Close()
-	cfg, err := stdjpeg.DecodeConfig(f)
-	if err != nil {
-		return 0, 0, err
-	}
-	return cfg.Width, cfg.Height, nil
-}
-
-func decodeAndCropPreviewFrame(path string, origW, origH int, req *previewRequest) (*image.RGBA, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	// Hardware DCT downscale via libjpeg-turbo (~3-5ms per 12MP JPEG).
-	img, err := jpeg.DecodeIntoRGBA(f, &jpeg.DecoderOptions{
-		ScaleTarget: image.Rect(0, 0, previewDecodeTarget, previewDecodeTarget),
-	})
-	if err != nil {
-		return nil, err
-	}
-
+// cropAndResizePreviewFrame applies rotation, proportional full-res crop
+// mapping, and preview downscaling to any decoded source frame (JPEG or video).
+func cropAndResizePreviewFrame(img *image.RGBA, origW, origH int, req *previewRequest) *image.RGBA {
 	if req.Rotate != 0 {
 		rot := &process.Rotate{Degrees: req.Rotate}
 		img = rot.Apply(img)
 	}
 
 	curW, curH := img.Rect.Dx(), img.Rect.Dy()
-	// Source bounds after rotation (matching Cropper coordinates from frontend).
 	rotOrig := process.SizeAfterRotate(image.Rect(0, 0, origW, origH), req.Rotate)
 	refW, refH := rotOrig.Dx(), rotOrig.Dy()
 	if refW <= 0 || refH <= 0 {
 		refW, refH = curW, curH
 	}
 
-	// Scale crop rectangle proportionally from full-resolution coordinates into
-	// DCT-decoded coordinates.
 	if req.Width > 0 && req.Height > 0 {
 		sx := float64(curW) / float64(refW)
 		sy := float64(curH) / float64(refH)
@@ -237,7 +207,6 @@ func decodeAndCropPreviewFrame(path string, origW, origH int, req *previewReques
 		}
 	}
 
-	// Resize cleanly to preview width (preserving aspect ratio).
 	w, h := img.Rect.Dx(), img.Rect.Dy()
 	if w > previewMaxWidth {
 		targetW := previewMaxWidth
@@ -250,20 +219,41 @@ func decodeAndCropPreviewFrame(path string, origW, origH int, req *previewReques
 			img = rgba
 		}
 	}
-	return img, nil
+	return img
 }
 
 // buildPreviewSampleIndices computes up to previewMaxFrames source frame indices
 // ending at targetIdx, along with the effective sampling step for scaling effect
 // window parameters proportionally.
 func buildPreviewSampleIndices(startFrame, endFrame, sourceSkip, targetIdx int, req *previewRequest) ([]int, int) {
+	return buildPreviewSampleIndicesWithFPS(startFrame, endFrame, sourceSkip, 0, targetIdx, req)
+}
+
+func buildPreviewSampleIndicesWithFPS(startFrame, endFrame, sourceSkip int, sourceFPS float64, targetIdx int, req *previewRequest) ([]int, int) {
 	if sourceSkip < 1 {
 		sourceSkip = 1
 	}
+
 	// Enumerate valid source sequence frames up to targetIdx.
 	var seq []int
-	for i := startFrame; i <= targetIdx && i <= endFrame; i += sourceSkip {
-		seq = append(seq, i)
+	if req.ExtractIntervalSec > 0 && sourceFPS > 0 {
+		stepFrames := req.ExtractIntervalSec * sourceFPS
+		if stepFrames < 1 {
+			stepFrames = 1
+		}
+		for k := 0; ; k++ {
+			idx := startFrame + int(math.Round(float64(k)*stepFrames))
+			if idx > targetIdx || idx > endFrame {
+				break
+			}
+			if len(seq) == 0 || seq[len(seq)-1] != idx {
+				seq = append(seq, idx)
+			}
+		}
+	} else {
+		for i := startFrame; i <= targetIdx && i <= endFrame; i += sourceSkip {
+			seq = append(seq, i)
+		}
 	}
 	if len(seq) == 0 {
 		return []int{targetIdx}, 1
@@ -272,8 +262,6 @@ func buildPreviewSampleIndices(startFrame, endFrame, sourceSkip, targetIdx int, 
 		return []int{seq[len(seq)-1]}, 1
 	}
 
-	// Determine how many sequence frames of history are needed for the effect at
-	// seq[len(seq)-1].
 	needed := len(seq)
 	if !req.Stack && req.Deflicker {
 		if 20 < needed {
@@ -290,7 +278,6 @@ func buildPreviewSampleIndices(startFrame, endFrame, sourceSkip, targetIdx int, 
 			if w < 2 {
 				w = 60
 			}
-			// ~1.5x trail length lets exponential tails settle faithfully.
 			hist := int(math.Ceil(float64(w) * 1.5))
 			if hist < needed {
 				needed = hist
@@ -313,7 +300,6 @@ func buildPreviewSampleIndices(startFrame, endFrame, sourceSkip, targetIdx int, 
 				needed = w
 			}
 		case process.EffectCrowdEraser:
-			// 30 frames of history gives a realistic preview of moving-subject removal.
 			if 32 < needed {
 				needed = 32
 			}
@@ -364,14 +350,11 @@ func buildPreviewSampleIndices(startFrame, endFrame, sourceSkip, targetIdx int, 
 		return window, 1
 	}
 
-	// Uniformly subsample to at most previewMaxFrames while always preserving
-	// the exact target frame at the end.
 	step := (len(window) + previewMaxFrames - 1) / previewMaxFrames
 	var sampled []int
 	for i := len(window) - 1; i >= 0; i -= step {
 		sampled = append(sampled, window[i])
 	}
-	// Reverse back into chronological order.
 	for l, r := 0, len(sampled)-1; l < r; l, r = l+1, r-1 {
 		sampled[l], sampled[r] = sampled[r], sampled[l]
 	}
@@ -388,7 +371,6 @@ func (h *PreviewHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), previewTimeout)
 	defer cancel()
 
-	// Bound concurrent preview renders; abort immediately if client disconnects while waiting.
 	h.init()
 	select {
 	case h.sem <- struct{}{}:
@@ -451,24 +433,27 @@ func (h *PreviewHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	indices, sampleStep := buildPreviewSampleIndices(req.StartFrame, req.EndFrame, req.Skip, target, req)
+	var sourceFPS float64
+	if req.ExtractIntervalSec > 0 {
+		sourceFPS = t.View().SourceFPS
+	}
+	indices, sampleStep := buildPreviewSampleIndicesWithFPS(req.StartFrame, req.EndFrame, req.Skip, sourceFPS, target, req)
 
-	// Read source dimensions once (fast header-only DecodeConfig).
-	origW, origH, err := readJPEGDimensions(t.GetPathForIndex(indices[0]))
+	origW, origH, err := t.FrameDimensions(ctx)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("failed to inspect source image: %v", err), http.StatusInternalServerError)
+		http.Error(w, fmt.Sprintf("failed to inspect source media: %v", err), http.StatusInternalServerError)
 		return
 	}
 
-	// Load preview frames from LRU cache, decoding misses concurrently.
+	// Load preview frames from LRU cache, batch-decoding any cache misses via ITimelapse.
 	cache := h.frameCache()
 	frames := make([]*image.RGBA, len(indices))
-	type missJob struct {
-		slot  int
-		frame int
-		key   previewCacheKey
+	type missMeta struct {
+		slot int
+		key  previewCacheKey
 	}
-	var misses []missJob
+	var misses []missMeta
+	var missIndices []int
 	cacheHits := 0
 	for i, idx := range indices {
 		key := previewCacheKey{
@@ -484,75 +469,26 @@ func (h *PreviewHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			frames[i] = cached
 			cacheHits++
 		} else {
-			misses = append(misses, missJob{slot: i, frame: idx, key: key})
+			misses = append(misses, missMeta{slot: i, key: key})
+			missIndices = append(missIndices, idx)
 		}
 	}
 
-	if len(misses) > 0 {
-		workers := runtime.GOMAXPROCS(0)
-		if workers > 8 {
-			workers = 8
-		}
-		if workers > len(misses) {
-			workers = len(misses)
-		}
-		if workers < 1 {
-			workers = 1
-		}
-
-		jobs := make(chan missJob, len(misses))
-		for _, m := range misses {
-			jobs <- m
-		}
-		close(jobs)
-
-		var wg sync.WaitGroup
-		var errMu sync.Mutex
-		var firstErr error
-		for wi := 0; wi < workers; wi++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case job, ok := <-jobs:
-						if !ok {
-							return
-						}
-						if ctx.Err() != nil {
-							return
-						}
-						img, decErr := decodeAndCropPreviewFrame(t.GetPathForIndex(job.frame), origW, origH, req)
-						if decErr != nil {
-							errMu.Lock()
-							if firstErr == nil {
-								firstErr = decErr
-							}
-							errMu.Unlock()
-							cancel() // Stop sibling decode workers immediately.
-							return
-						}
-						if ctx.Err() != nil {
-							return
-						}
-						cache.putRGBA(job.key, img)
-						frames[job.slot] = img
-					}
-				}
-			}()
-		}
-		wg.Wait()
-		if ctx.Err() != nil {
-			if firstErr != nil && r.Context().Err() == nil {
-				http.Error(w, fmt.Sprintf("preview decode failed: %v", firstErr), http.StatusInternalServerError)
+	if len(missIndices) > 0 {
+		decoded, decErr := t.DecodePreviewFrames(ctx, missIndices, previewDecodeTarget)
+		if decErr != nil {
+			if r.Context().Err() == nil {
+				http.Error(w, fmt.Sprintf("preview decode failed: %v", decErr), http.StatusInternalServerError)
 			}
 			return
 		}
-		if firstErr != nil {
-			http.Error(w, fmt.Sprintf("preview decode failed: %v", firstErr), http.StatusInternalServerError)
+		if ctx.Err() != nil {
 			return
+		}
+		for i, m := range misses {
+			cropped := cropAndResizePreviewFrame(decoded[i], origW, origH, req)
+			cache.putRGBA(m.key, cropped)
+			frames[m.slot] = cropped
 		}
 	}
 
@@ -562,7 +498,6 @@ func (h *PreviewHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var eff process.TemporalEffect
 		if req.Stack {
-			// Scale window/skip proportionally when frames were subsampled for speed.
 			effWin := req.StackWindow
 			effSkip := req.StackSkipCount
 			if sampleStep > 1 {
@@ -619,8 +554,6 @@ func (h *PreviewHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 
-		// Capture the output corresponding to the target frame (len(frames)-1),
-		// cancelling early to skip trailing WindowQueue drain frames.
 		wantIdx := len(frames) - 1
 		gotIdx := 0
 	drainLoop:
@@ -640,7 +573,6 @@ func (h *PreviewHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				gotIdx++
 			}
 		}
-		// Ensure both the effect stage and feeder goroutine exit cleanly before returning.
 		effCancel()
 		for range outc {
 		}
