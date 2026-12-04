@@ -1,5 +1,5 @@
-// Metadata and friendly helpers for Photo Stacking & Effects.
-// Ordered from classic everyday photography effects first to specialized modes.
+// Metadata and friendly helpers for Photo Stacking & Creative Effects.
+// Ordered from classic everyday photography effects first to creative artistic modes.
 
 export const MAX_EFFECT_RAM_MB = 1536;
 
@@ -15,9 +15,55 @@ export const ERASER_OPTIONS = [
   { value: 3, label: 'Strong — Heavy crowds & busy roads' },
 ];
 
+export const GLOW_INTENSITY_OPTIONS = [
+  { value: 1, label: 'Subtle' },
+  { value: 2, label: 'Balanced (Recommended)' },
+  { value: 3, label: 'Vivid' },
+];
+
+export const SLIT_DIRECTION_OPTIONS = [
+  { value: 0, label: 'Left → Right' },
+  { value: 1, label: 'Right → Left' },
+  { value: 2, label: 'Top → Bottom' },
+  { value: 3, label: 'Diagonal' },
+  { value: 4, label: 'Concentric Ripple' },
+];
+
+export const SLIT_STYLE_OPTIONS = [
+  { value: 0, label: 'Smooth Wave' },
+  { value: 12, label: '12 Photo Slices' },
+  { value: 24, label: '24 Photo Slices' },
+];
+
+export const CHRONO_COUNT_OPTIONS = [
+  { value: 3, label: '3 Clones' },
+  { value: 5, label: '5 Clones' },
+  { value: 7, label: '7 Clones' },
+];
+
+export const CHRONO_SENSITIVITY_OPTIONS = [
+  { value: 1, label: 'Subtle' },
+  { value: 2, label: 'Balanced' },
+  { value: 3, label: 'High' },
+];
+
+export const GLOW_PALETTE_OPTIONS = [
+  { value: 0, label: 'Solar Gold' },
+  { value: 1, label: 'Arctic Cyan' },
+  { value: 2, label: 'Ember' },
+];
+
+export const GLOW_BACKDROP_OPTIONS = [
+  { value: 0, label: 'Moody Landscape' },
+  { value: 1, label: 'Original Scene' },
+  { value: 2, label: 'Dark Canvas' },
+];
+
 export const STACKING_EFFECTS = [
+  // ---- Standard Photography Effects ----
   {
     id: 'lighten',
+    category: 'standard',
     label: 'Lighten (Classic)',
     shortLabel: 'Lighten',
     controlKind: 'window_queue',
@@ -29,6 +75,7 @@ export const STACKING_EFFECTS = [
   },
   {
     id: 'darken',
+    category: 'standard',
     label: 'Darken (Classic)',
     shortLabel: 'Darken',
     controlKind: 'window_queue',
@@ -40,6 +87,7 @@ export const STACKING_EFFECTS = [
   },
   {
     id: 'comet_lighten',
+    category: 'standard',
     label: 'Comet Trails (Lighten)',
     shortLabel: 'Comet Trails',
     controlKind: 'comet',
@@ -51,6 +99,7 @@ export const STACKING_EFFECTS = [
   },
   {
     id: 'comet_darken',
+    category: 'standard',
     label: 'Comet Trails (Darken)',
     shortLabel: 'Dark Comet',
     controlKind: 'comet',
@@ -62,6 +111,7 @@ export const STACKING_EFFECTS = [
   },
   {
     id: 'luma_lighten',
+    category: 'standard',
     label: 'True-Color Lighten',
     shortLabel: 'True-Color Lighten',
     controlKind: 'window_queue',
@@ -73,6 +123,7 @@ export const STACKING_EFFECTS = [
   },
   {
     id: 'luma_darken',
+    category: 'standard',
     label: 'True-Color Darken',
     shortLabel: 'True-Color Darken',
     controlKind: 'window_queue',
@@ -84,6 +135,7 @@ export const STACKING_EFFECTS = [
   },
   {
     id: 'motion_blur_ema',
+    category: 'standard',
     label: 'Motion Blur (Smooth ND)',
     shortLabel: 'Motion Blur',
     controlKind: 'motion_blur',
@@ -95,6 +147,7 @@ export const STACKING_EFFECTS = [
   },
   {
     id: 'motion_blur_avg',
+    category: 'standard',
     label: 'Motion Blur (Exact Window)',
     shortLabel: 'Motion Blur (Window)',
     controlKind: 'motion_blur',
@@ -106,6 +159,7 @@ export const STACKING_EFFECTS = [
   },
   {
     id: 'crowd_eraser',
+    category: 'standard',
     label: 'Crowd & Traffic Eraser',
     shortLabel: 'Crowd Eraser',
     controlKind: 'crowd_eraser',
@@ -114,6 +168,68 @@ export const STACKING_EFFECTS = [
     guideDesc:
       'Automatically filters out brief visitors who walk or drive through a steady tripod shot, leaving the landscape peaceful and empty while shadows, clouds, and sunset colors continue evolving naturally.',
     bestFor: 'Crowded viewpoints, busy trails, city landmarks, removing airplanes from night skies.',
+  },
+  {
+    id: 'additive_glow',
+    category: 'standard',
+    label: 'Optical Light Glow',
+    shortLabel: 'Light Glow',
+    controlKind: 'additive_glow',
+    defaultWindow: 45,
+    shortDesc: 'Overlapping fireworks, sparks, and crossing headlights glow warmer where bright trails intersect.',
+    guideDesc:
+      'Mimics a real long-exposure camera sensor gathering light over time. The static landscape stays naturally exposed while bright flashes and crossing traffic trails build soft, glowing bloom where paths intersect.',
+    bestFor: 'Fireworks, lightning storms, campfire sparks, busy night intersections.',
+  },
+
+  // ---- Creative & Artistic Effects ----
+  {
+    id: 'chromatic_echo',
+    category: 'creative',
+    label: 'Chromatic Time-Echo (Prism)',
+    shortLabel: 'Chromatic Prism',
+    controlKind: 'chromatic_echo',
+    defaultWindow: 8,
+    shortDesc: 'Static scenery stays natural color while moving clouds, waves, and people split into vivid rainbow trails.',
+    guideDesc:
+      'Combines red, green, and blue from three slightly offset moments in time. Anything standing still looks completely natural and sharp, while moving clouds, waterfalls, skiers, or traffic shimmer with colorful cyan, magenta, and gold prism trails.',
+    bestFor: 'Fast clouds over mountains, crashing ocean waves, waterfalls, windblown snow, crowds.',
+  },
+  {
+    id: 'slit_scan',
+    category: 'creative',
+    label: 'Time-Slice Wave (Slit-Scan)',
+    shortLabel: 'Time-Slice Wave',
+    controlKind: 'slit_scan',
+    defaultWindow: 60,
+    shortDesc: 'Sweeps different moments in time across the frame at once — watching sunrise or clouds flow as a living wave.',
+    guideDesc:
+      'Displays a progressive range of moments simultaneously across the image — as a smooth flowing wave or crisp synchronized photo bands. Watch golden sunrise chase twilight across a mountain range or clouds ripple outward from the center.',
+    bestFor: 'Sunrises and sunsets, drifting cloudscapes, changing tides, dramatic sky transitions.',
+  },
+  {
+    id: 'chrono_echo',
+    category: 'creative',
+    label: 'Chronophotography (Ghost Clones)',
+    shortLabel: 'Ghost Clones',
+    controlKind: 'chrono_echo',
+    defaultWindow: 12,
+    shortDesc: 'Leaves crisp translucent afterimage clones trailing behind any moving subject — bright or dark.',
+    guideDesc:
+      'Separates moving subjects from the steady background and trails a sequence of softly fading ghostly clones behind them. Unlike Lighten or Darken, it works on colorful subjects crossing both bright snow and dark trees.',
+    bestFor: 'Hikers, climbers, skiers, ferries and boats, wildlife, action sequences.',
+  },
+  {
+    id: 'motion_glow',
+    category: 'creative',
+    label: 'Motion Energy Glow',
+    shortLabel: 'Motion Glow',
+    controlKind: 'motion_glow',
+    defaultWindow: 35,
+    shortDesc: 'Highlights invisible currents of motion (wind, waves, traffic) as glowing luminous trails over the scene.',
+    guideDesc:
+      'Detects movement between frames and paints it as smooth, glowing trails of color over a moody landscape, original scene, or dark canvas — turning wind rippling across trees, drifting fog, and city traffic into glowing ribbons.',
+    bestFor: 'Wind across alpine trees or meadows, drifting fog, harbor boats, city traffic.',
   },
 ];
 
@@ -135,7 +251,7 @@ export function extraOutputFramesForEffect(mode, inputFrames, windowVal, stackAl
   return windowVal - 1;
 }
 
-export function estimateEffectMemoryMB(mode, width, height, windowVal, stackAll, skipVal) {
+export function estimateEffectMemoryMB(mode, width, height, windowVal, stackAll, skipVal, params = {}) {
   if (!width || !height) {
     return 0;
   }
@@ -157,6 +273,12 @@ export function estimateEffectMemoryMB(mode, width, height, windowVal, stackAll,
     case 'crowd_eraser':
       bytes = px * 6;
       break;
+    case 'additive_glow':
+      bytes = px * 18;
+      break;
+    case 'motion_glow':
+      bytes = px * 5;
+      break;
     case 'motion_blur':
       if (mode === 'motion_blur_avg') {
         const w = Math.max(2, windowVal || 12);
@@ -165,38 +287,110 @@ export function estimateEffectMemoryMB(mode, width, height, windowVal, stackAll,
         bytes = px * 12;
       }
       break;
+    case 'chromatic_echo': {
+      const off = Math.max(1, windowVal || 8);
+      bytes = px * 3 * (2 * off + 1);
+      break;
+    }
+    case 'slit_scan': {
+      const span = Math.max(2, windowVal || 60);
+      const slices = Number(params.slices || 0);
+      const slots = slices >= 2 && slices < 36 && slices < span ? slices : Math.min(span, 36);
+      bytes = px * (slots * 3 + 3);
+      break;
+    }
+    case 'chrono_echo': {
+      const sp = Math.max(2, windowVal || 12);
+      const cnt = Math.max(2, Math.min(7, Number(params.echo_count || 5)));
+      const slots = Math.min(cnt * sp + 1, 36);
+      bytes = px * (slots * 3 + 6);
+      break;
+    }
     default:
       bytes = px * 6;
   }
   return Math.round(bytes / (1024 * 1024));
 }
 
-export function formatEffectSummary(mode, { stackWindow, stackAll, stackSkip, stackSkipCount, falloff, persistence } = {}) {
+export function formatEffectSummary(mode, opts = {}) {
+  const {
+    stackWindow,
+    stackAll,
+    stackSkip,
+    stackSkipCount,
+    falloff,
+    persistence,
+    intensity,
+    direction,
+    slices,
+    echoCount,
+    sensitivity,
+    palette,
+    backdrop,
+  } = opts;
   const eff = getEffectById(mode);
-  if (eff.controlKind === 'window_queue') {
-    const primary = `${stackAll ? 'Stack all' : `${stackWindow} frames`} · ${eff.shortLabel}`;
-    const sub = stackSkip && !stackAll ? `Stack frame skip: ${stackSkipCount}` : '';
-    return { primary, sub };
+  switch (eff.controlKind) {
+    case 'window_queue': {
+      const primary = `${stackAll ? 'Stack all' : `${stackWindow} frames`} · ${eff.shortLabel}`;
+      const sub = stackSkip && !stackAll ? `Stack frame skip: ${stackSkipCount}` : '';
+      return { primary, sub };
+    }
+    case 'comet': {
+      const fLabel = (FALLOFF_OPTIONS.find((o) => o.value === Number(falloff || 0))?.label || 'Smooth').split(' ')[0];
+      return {
+        primary: `${eff.shortLabel} · ${stackWindow} frames`,
+        sub: `Tail fade: ${fLabel}`,
+      };
+    }
+    case 'motion_blur':
+      return {
+        primary: `${eff.shortLabel} · ${stackWindow} frames`,
+        sub: mode === 'motion_blur_ema' ? 'Smooth slow-shutter blend' : 'Uniform frame window',
+      };
+    case 'crowd_eraser': {
+      const pOpt = ERASER_OPTIONS.find((o) => o.value === Number(persistence || 2)) || ERASER_OPTIONS[1];
+      return {
+        primary: eff.shortLabel,
+        sub: `Strength: ${pOpt.label.split(' — ')[0]}`,
+      };
+    }
+    case 'additive_glow': {
+      const iLabel = (GLOW_INTENSITY_OPTIONS.find((o) => o.value === Number(intensity || 2))?.label || 'Balanced').split(' ')[0];
+      return {
+        primary: `${eff.shortLabel} · ${stackWindow} frames`,
+        sub: `Intensity: ${iLabel}`,
+      };
+    }
+    case 'chromatic_echo':
+      return {
+        primary: eff.shortLabel,
+        sub: `Color offset: ${stackWindow} frames`,
+      };
+    case 'slit_scan': {
+      const dirLabel = SLIT_DIRECTION_OPTIONS.find((o) => o.value === Number(direction || 0))?.label || 'Left → Right';
+      const styleLabel = SLIT_STYLE_OPTIONS.find((o) => o.value === Number(slices || 0))?.label || 'Smooth Wave';
+      return {
+        primary: `${eff.shortLabel} · ${stackWindow} frames`,
+        sub: `${dirLabel} · ${styleLabel}`,
+      };
+    }
+    case 'chrono_echo': {
+      const cnt = Number(echoCount || 5);
+      const sLabel = (CHRONO_SENSITIVITY_OPTIONS.find((o) => o.value === Number(sensitivity || 2))?.label || 'Balanced').split(' ')[0];
+      return {
+        primary: `${eff.shortLabel} · ${cnt} clones`,
+        sub: `Every ${stackWindow} frames · ${sLabel}`,
+      };
+    }
+    case 'motion_glow': {
+      const pLabel = GLOW_PALETTE_OPTIONS.find((o) => o.value === Number(palette || 0))?.label || 'Solar Gold';
+      const bLabel = GLOW_BACKDROP_OPTIONS.find((o) => o.value === Number(backdrop || 0))?.label || 'Moody Landscape';
+      return {
+        primary: `${eff.shortLabel} · ${pLabel}`,
+        sub: `${bLabel} · ${stackWindow} frames`,
+      };
+    }
+    default:
+      return { primary: eff.shortLabel, sub: '' };
   }
-  if (eff.controlKind === 'comet') {
-    const fLabel = (FALLOFF_OPTIONS.find((o) => o.value === Number(falloff || 0))?.label || 'Smooth').split(' ')[0];
-    return {
-      primary: `${eff.shortLabel} · ${stackWindow} frames`,
-      sub: `Tail fade: ${fLabel}`,
-    };
-  }
-  if (eff.controlKind === 'motion_blur') {
-    return {
-      primary: `${eff.shortLabel} · ${stackWindow} frames`,
-      sub: mode === 'motion_blur_ema' ? 'Smooth slow-shutter blend' : 'Uniform frame window',
-    };
-  }
-  if (eff.controlKind === 'crowd_eraser') {
-    const pOpt = ERASER_OPTIONS.find((o) => o.value === Number(persistence || 2)) || ERASER_OPTIONS[1];
-    return {
-      primary: eff.shortLabel,
-      sub: `Strength: ${pOpt.label.split(' — ')[0]}`,
-    };
-  }
-  return { primary: eff.shortLabel, sub: '' };
 }

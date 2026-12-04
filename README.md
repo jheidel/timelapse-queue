@@ -70,6 +70,25 @@ permissions to the directory mounted at `/mnt/state`.
 
 TODO: provide some guidance for running this as a service.
 
+### Photo Stacking, Effects & Auto-Deflicker
+
+In addition to standard MP4 encoding, Timelapse Queue includes a built-in
+streaming effects engine (all outputting standard MP4 video) plus a fast
+in-browser **Preview Effect** mode and **Effects Guide** dialog in the
+Configure view:
+
+- **Standard photography effects**: Classic **Lighten** and **Darken**,
+  **Comet Trails** (Lighten & Darken with fading tails), **True-Color Lighten**
+  and **Darken** (luminance-based blending without color fringing),
+  **Motion Blur** (Smooth ND and Exact Window virtual long exposure),
+  **Crowd & Traffic Eraser**, and **Optical Light Glow**.
+- **Creative & artistic effects**: **Chromatic Time-Echo (Prism)**,
+  **Time-Slice Wave (Slit-Scan)** (smooth wave or discrete photo slices),
+  **Chronophotography (Ghost Clones)**, and **Motion Energy Glow**.
+- **Auto-Deflicker**: Optional toggle under **Frame Range & Speed** that
+  smooths subtle frame-to-frame brightness flicker during sunrises, sunsets,
+  or changing camera exposure.
+
 ## Software Overview
 
 Timelapses are configured via a web application written using [Lit](https://lit.dev/)
@@ -122,7 +141,8 @@ The timelapse job then requires some simple configuration.
 
 ![timelapse configuration](docs/setup.png)
 
-Photo stacking effects are available.
+Photo stacking and creative temporal effects are available with an instant
+in-browser preview and built-in Effects Guide.
 
 ![stacking](docs/stacking.png)
 

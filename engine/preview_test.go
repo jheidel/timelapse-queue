@@ -119,6 +119,68 @@ func TestPreviewEffectHandlerAndCache(t *testing.T) {
 	if _, err := stdjpeg.Decode(bytes.NewReader(rec3.Body.Bytes())); err != nil {
 		t.Fatalf("decode original JPEG: %v", err)
 	}
+
+	// 4. Exercise all Phase 2 creative effects from warm cache.
+	creativeCases := []struct {
+		mode   string
+		window int
+		params map[string]float64
+	}{
+		{process.EffectAdditiveGlow, 4, map[string]float64{"intensity": 2}},
+		{process.EffectChromaticEcho, 2, nil},
+		{process.EffectSlitScan, 5, map[string]float64{"direction": 0, "slices": 0}},
+		{process.EffectSlitScan, 5, map[string]float64{"direction": 4, "slices": 12}},
+		{process.EffectChronoEcho, 2, map[string]float64{"echo_count": 3, "sensitivity": 2}},
+		{process.EffectMotionGlow, 4, map[string]float64{"palette": 1, "backdrop": 0}},
+	}
+	for _, tc := range creativeCases {
+		rec := postPreview(map[string]interface{}{
+			"Path":         "testdata/G0021015.JPG",
+			"X":            0,
+			"Y":            375,
+			"Width":        4000,
+			"Height":       2250,
+			"StartFrame":   0,
+			"EndFrame":     4,
+			"Skip":         1,
+			"PreviewFrame": 4,
+			"Stack":        true,
+			"StackMode":    tc.mode,
+			"StackWindow":  tc.window,
+			"EffectParams": tc.params,
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("creative preview %s status = %d, body = %s", tc.mode, rec.Code, rec.Body.String())
+		}
+		if _, err := stdjpeg.Decode(bytes.NewReader(rec.Body.Bytes())); err != nil {
+			t.Fatalf("decode creative preview %s JPEG: %v", tc.mode, err)
+		}
+	}
+
+	// 5. Auto-Deflicker standalone and combined with stacking.
+	for _, stackOn := range []bool{false, true} {
+		rec := postPreview(map[string]interface{}{
+			"Path":         "testdata/G0021015.JPG",
+			"X":            0,
+			"Y":            375,
+			"Width":        4000,
+			"Height":       2250,
+			"StartFrame":   0,
+			"EndFrame":     4,
+			"Skip":         1,
+			"PreviewFrame": 4,
+			"Deflicker":    true,
+			"Stack":        stackOn,
+			"StackMode":    process.EffectCometLighten,
+			"StackWindow":  4,
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("deflicker preview (stack=%v) status = %d, body = %s", stackOn, rec.Code, rec.Body.String())
+		}
+		if _, err := stdjpeg.Decode(bytes.NewReader(rec.Body.Bytes())); err != nil {
+			t.Fatalf("decode deflicker preview (stack=%v) JPEG: %v", stackOn, err)
+		}
+	}
 }
 
 func TestPreviewEffectCancellationAndNoLeak(t *testing.T) {

@@ -9,12 +9,14 @@ export class TqEffectsGuide extends LitElement {
   static properties = {
     open: { type: Boolean },
     selectedId: { type: String },
+    filter: { type: String },
   };
 
   constructor() {
     super();
     this.open = false;
     this.selectedId = 'lighten';
+    this.filter = 'all';
   }
 
   disconnectedCallback() {
@@ -72,6 +74,14 @@ export class TqEffectsGuide extends LitElement {
     const dlg = this.renderRoot.querySelector('dialog');
     if (e.target === dlg) {
       this.close();
+    }
+  }
+
+  _setFilter(next) {
+    this.filter = next;
+    const body = this.renderRoot.querySelector('.guide-body');
+    if (body) {
+      body.scrollTop = 0;
     }
   }
 
@@ -162,6 +172,65 @@ export class TqEffectsGuide extends LitElement {
       font-size: 13px;
       line-height: 19px;
       color: var(--md-sys-color-on-surface-variant);
+    }
+
+    .guide-filters {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 2px 0 4px;
+    }
+
+    .filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 14px;
+      border-radius: 9999px;
+      border: 1px solid var(--md-sys-color-outline);
+      background-color: var(--md-sys-color-surface-container-lowest);
+      color: var(--md-sys-color-on-surface-variant);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+
+    .filter-chip tq-icon {
+      --tq-icon-size: 15px;
+    }
+
+    .filter-chip:hover {
+      background-color: var(--md-sys-color-surface-container-low);
+    }
+
+    .filter-chip.active {
+      border-color: transparent;
+      background-color: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+      font-weight: 600;
+    }
+
+    .guide-section {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .guide-section + .guide-section {
+      margin-top: 8px;
+    }
+
+    .guide-section-label {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      color: var(--md-sys-color-primary);
+      margin: 2px 0 0 0;
     }
 
     .effect-cards {
@@ -265,7 +334,37 @@ export class TqEffectsGuide extends LitElement {
     }
   `;
 
+  _renderEffectCard(eff) {
+    const isSelected = eff.id === this.selectedId;
+    return html`
+      <div class="effect-card ${isSelected ? 'active' : ''}">
+        <div class="effect-top">
+          <span class="effect-name">${eff.label}</span>
+
+          ${isSelected
+            ? html`
+                <span class="active-tag">
+                  <tq-icon name="check"></tq-icon>
+                  Selected
+                </span>
+              `
+            : html`
+                <md-filled-tonal-button @click="${() => this._selectEffect(eff.id)}">
+                  Use Effect
+                </md-filled-tonal-button>
+              `}
+        </div>
+
+        <p class="effect-desc">${eff.guideDesc}</p>
+        <div class="effect-best"><strong>Best for:</strong> ${eff.bestFor}</div>
+      </div>
+    `;
+  }
+
   render() {
+    const standardEffects = STACKING_EFFECTS.filter((e) => e.category !== 'creative');
+    const creativeEffects = STACKING_EFFECTS.filter((e) => e.category === 'creative');
+
     return html`
       <dialog
         aria-labelledby="guide-dialog-title"
@@ -289,34 +388,54 @@ export class TqEffectsGuide extends LitElement {
             any mode on your sequence in under a second before queueing.
           </p>
 
-          <div class="effect-cards">
-            ${STACKING_EFFECTS.map((eff) => {
-              const isSelected = eff.id === this.selectedId;
-              return html`
-                <div class="effect-card ${isSelected ? 'active' : ''}">
-                  <div class="effect-top">
-                    <span class="effect-name">${eff.label}</span>
-
-                    ${isSelected
-                      ? html`
-                          <span class="active-tag">
-                            <tq-icon name="check"></tq-icon>
-                            Selected
-                          </span>
-                        `
-                      : html`
-                          <md-filled-tonal-button @click="${() => this._selectEffect(eff.id)}">
-                            Use Effect
-                          </md-filled-tonal-button>
-                        `}
-                  </div>
-
-                  <p class="effect-desc">${eff.guideDesc}</p>
-                  <div class="effect-best"><strong>Best for:</strong> ${eff.bestFor}</div>
-                </div>
-              `;
-            })}
+          <div class="guide-filters" role="group" aria-label="Filter effects by category">
+            <button
+              type="button"
+              class="filter-chip ${this.filter === 'all' ? 'active' : ''}"
+              @click="${() => this._setFilter('all')}"
+            >
+              ${this.filter === 'all' ? html`<tq-icon name="check"></tq-icon>` : ''}
+              All (${STACKING_EFFECTS.length})
+            </button>
+            <button
+              type="button"
+              class="filter-chip ${this.filter === 'standard' ? 'active' : ''}"
+              @click="${() => this._setFilter('standard')}"
+            >
+              ${this.filter === 'standard' ? html`<tq-icon name="check"></tq-icon>` : ''}
+              Standard (${standardEffects.length})
+            </button>
+            <button
+              type="button"
+              class="filter-chip ${this.filter === 'creative' ? 'active' : ''}"
+              @click="${() => this._setFilter('creative')}"
+            >
+              ${this.filter === 'creative' ? html`<tq-icon name="check"></tq-icon>` : ''}
+              Creative (${creativeEffects.length})
+            </button>
           </div>
+
+          ${this.filter !== 'creative'
+            ? html`
+                <div class="guide-section">
+                  <div class="guide-section-label">Standard Photography Effects</div>
+                  <div class="effect-cards">
+                    ${standardEffects.map((eff) => this._renderEffectCard(eff))}
+                  </div>
+                </div>
+              `
+            : ''}
+
+          ${this.filter !== 'standard'
+            ? html`
+                <div class="guide-section">
+                  <div class="guide-section-label">Creative &amp; Artistic Effects</div>
+                  <div class="effect-cards">
+                    ${creativeEffects.map((eff) => this._renderEffectCard(eff))}
+                  </div>
+                </div>
+              `
+            : ''}
         </div>
 
         <div class="dialog-footer">

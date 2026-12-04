@@ -63,7 +63,9 @@ func IsValidEffectMode(mode string) bool {
 		EffectLumaLighten, EffectLumaDarken,
 		EffectCometLighten, EffectCometDarken,
 		EffectMotionBlurEMA, EffectMotionBlurAvg,
-		EffectCrowdEraser:
+		EffectCrowdEraser,
+		EffectAdditiveGlow, EffectChromaticEcho,
+		EffectSlitScan, EffectChronoEcho, EffectMotionGlow:
 		return true
 	default:
 		return false
@@ -138,6 +140,64 @@ func BuildEffect(cfg EffectConfig) (TemporalEffect, error) {
 			p = EraserBalanced
 		}
 		return &CrowdEraserEffect{Persistence: p}, nil
+	case EffectAdditiveGlow:
+		w := cfg.Window
+		if w < 2 {
+			w = 45
+		}
+		intensity := int(math.Round(cfg.Params["intensity"]))
+		if intensity < GlowSubtle || intensity > GlowVivid {
+			intensity = GlowBalanced
+		}
+		return &AdditiveGlowEffect{TrailLength: w, Intensity: intensity}, nil
+	case EffectChromaticEcho:
+		off := cfg.Window
+		if off < 1 {
+			off = 8
+		}
+		return &ChromaticEchoEffect{Offset: off}, nil
+	case EffectSlitScan:
+		span := cfg.Window
+		if span < 2 {
+			span = 60
+		}
+		dir := int(math.Round(cfg.Params["direction"]))
+		if dir < SlitLeftToRight || dir > SlitRadial {
+			dir = SlitLeftToRight
+		}
+		slices := int(math.Round(cfg.Params["slices"]))
+		if slices < 0 {
+			slices = 0
+		}
+		return &SlitScanEffect{Span: span, Direction: dir, Slices: slices}, nil
+	case EffectChronoEcho:
+		sp := cfg.Window
+		if sp < 2 {
+			sp = 12
+		}
+		count := int(math.Round(cfg.Params["echo_count"]))
+		if count < 2 || count > 7 {
+			count = 5
+		}
+		sens := int(math.Round(cfg.Params["sensitivity"]))
+		if sens < ChronoSubtle || sens > ChronoHigh {
+			sens = ChronoBalanced
+		}
+		return &ChronoEchoEffect{Spacing: sp, EchoCount: count, Sensitivity: sens}, nil
+	case EffectMotionGlow:
+		w := cfg.Window
+		if w < 2 {
+			w = 35
+		}
+		pal := int(math.Round(cfg.Params["palette"]))
+		if pal < PaletteSolarGold || pal > PaletteEmber {
+			pal = PaletteSolarGold
+		}
+		bd := int(math.Round(cfg.Params["backdrop"]))
+		if bd < BackdropMoody || bd > BackdropDark {
+			bd = BackdropMoody
+		}
+		return &MotionGlowEffect{Persistence: w, Palette: pal, Backdrop: bd}, nil
 	default:
 		return nil, fmt.Errorf("invalid stack mode %q", mode)
 	}

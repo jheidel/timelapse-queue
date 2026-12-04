@@ -23,6 +23,13 @@ import {
   STACKING_EFFECTS,
   FALLOFF_OPTIONS,
   ERASER_OPTIONS,
+  GLOW_INTENSITY_OPTIONS,
+  SLIT_DIRECTION_OPTIONS,
+  SLIT_STYLE_OPTIONS,
+  CHRONO_COUNT_OPTIONS,
+  CHRONO_SENSITIVITY_OPTIONS,
+  GLOW_PALETTE_OPTIONS,
+  GLOW_BACKDROP_OPTIONS,
   MAX_EFFECT_RAM_MB,
   getEffectById,
   usesWindowQueue,
@@ -52,6 +59,7 @@ export class Setup extends LitElement {
     endFrame: { type: Number },
     skipEnabled: { type: Boolean },
     skip: { type: Number },
+    deflicker: { type: Boolean },
     stack: { type: Boolean },
     stackWindow: { type: Number },
     stackAll: { type: Boolean },
@@ -60,6 +68,13 @@ export class Setup extends LitElement {
     stackMode: { type: String },
     cometFalloff: { type: Number },
     eraserPersistence: { type: Number },
+    glowIntensity: { type: Number },
+    slitDirection: { type: Number },
+    slitSlices: { type: Number },
+    chronoCount: { type: Number },
+    chronoSensitivity: { type: Number },
+    motionGlowPalette: { type: Number },
+    motionGlowBackdrop: { type: Number },
     previewOpen: { type: Boolean },
     previewCompareOriginal: { type: Boolean },
     previewFrame: { type: Number },
@@ -91,6 +106,7 @@ export class Setup extends LitElement {
     this.endFrame = 0;
     this.skipEnabled = false;
     this.skip = 2;
+    this.deflicker = false;
     this.stack = false;
     this.stackWindow = 60;
     this.stackAll = false;
@@ -99,6 +115,13 @@ export class Setup extends LitElement {
     this.stackMode = 'lighten';
     this.cometFalloff = 0;
     this.eraserPersistence = 2;
+    this.glowIntensity = 2;
+    this.slitDirection = 0;
+    this.slitSlices = 0;
+    this.chronoCount = 5;
+    this.chronoSensitivity = 2;
+    this.motionGlowPalette = 0;
+    this.motionGlowBackdrop = 0;
     this.previewOpen = false;
     this.previewCompareOriginal = false;
     this.previewFrame = -1;
@@ -170,12 +193,20 @@ export class Setup extends LitElement {
       'stackSkipCount',
       'cometFalloff',
       'eraserPersistence',
+      'glowIntensity',
+      'slitDirection',
+      'slitSlices',
+      'chronoCount',
+      'chronoSensitivity',
+      'motionGlowPalette',
+      'motionGlowBackdrop',
       'previewFrame',
       'previewCompareOriginal',
       'startFrame',
       'endFrame',
       'skipEnabled',
       'skip',
+      'deflicker',
       'crop',
     ];
     if (
@@ -185,7 +216,19 @@ export class Setup extends LitElement {
       this.timelapse &&
       previewDeps.some((k) => changed.has(k))
     ) {
-      const immediate = changed.has('previewCompareOriginal') || changed.has('stackMode');
+      const immediate =
+        changed.has('previewCompareOriginal') ||
+        changed.has('stackMode') ||
+        changed.has('deflicker') ||
+        changed.has('cometFalloff') ||
+        changed.has('eraserPersistence') ||
+        changed.has('glowIntensity') ||
+        changed.has('slitDirection') ||
+        changed.has('slitSlices') ||
+        changed.has('chronoCount') ||
+        changed.has('chronoSensitivity') ||
+        changed.has('motionGlowPalette') ||
+        changed.has('motionGlowBackdrop');
       this._scheduleEffectPreview(immediate);
     }
   }
@@ -205,6 +248,7 @@ export class Setup extends LitElement {
     this.renameOnly = Boolean(last.RenameOnly);
     this.skipEnabled = Boolean(last.SkipEnabled ?? last.Skip > 1);
     this.skip = last.Skip > 1 ? last.Skip : 2;
+    this.deflicker = Boolean(last.Deflicker);
     this.stack = Boolean(last.Stack);
     this.stackAll = Boolean(last.StackAll ?? (last.Stack && last.StackWindow === 0));
     if (last.StackWindow > 0) {
@@ -223,6 +267,27 @@ export class Setup extends LitElement {
       }
       if (Number.isFinite(last.EffectParams.persistence)) {
         this.eraserPersistence = last.EffectParams.persistence;
+      }
+      if (Number.isFinite(last.EffectParams.intensity)) {
+        this.glowIntensity = last.EffectParams.intensity;
+      }
+      if (Number.isFinite(last.EffectParams.direction)) {
+        this.slitDirection = last.EffectParams.direction;
+      }
+      if (Number.isFinite(last.EffectParams.slices)) {
+        this.slitSlices = last.EffectParams.slices;
+      }
+      if (Number.isFinite(last.EffectParams.echo_count)) {
+        this.chronoCount = last.EffectParams.echo_count;
+      }
+      if (Number.isFinite(last.EffectParams.sensitivity)) {
+        this.chronoSensitivity = last.EffectParams.sensitivity;
+      }
+      if (Number.isFinite(last.EffectParams.palette)) {
+        this.motionGlowPalette = last.EffectParams.palette;
+      }
+      if (Number.isFinite(last.EffectParams.backdrop)) {
+        this.motionGlowBackdrop = last.EffectParams.backdrop;
       }
     }
     this.profileCPU = Boolean(last.ProfileCPU);
@@ -294,8 +359,19 @@ export class Setup extends LitElement {
     }
     await this.updateComplete;
     const select = this.renderRoot.querySelector('#effect-mode-select');
-    if (select && select.value !== this.stackMode) {
-      select.select(this.stackMode);
+    if (select) {
+      if (select.value !== this.stackMode) {
+        select.select(this.stackMode);
+      }
+      await select.updateComplete;
+      const menu = select.shadowRoot?.querySelector('md-menu');
+      if (menu) {
+        menu.yOffset = 10;
+        const menuEl = menu.shadowRoot?.querySelector('.menu');
+        if (menuEl) {
+          menuEl.style.maxHeight = 'min(360px, 52vh)';
+        }
+      }
     }
   }
 
@@ -305,13 +381,22 @@ export class Setup extends LitElement {
 
   _effectParamsObject() {
     const kind = this._selectedEffect.controlKind;
-    if (kind === 'comet') {
-      return { falloff: this.cometFalloff };
+    switch (kind) {
+      case 'comet':
+        return { falloff: this.cometFalloff };
+      case 'crowd_eraser':
+        return { persistence: this.eraserPersistence };
+      case 'additive_glow':
+        return { intensity: this.glowIntensity };
+      case 'slit_scan':
+        return { direction: this.slitDirection, slices: this.slitSlices };
+      case 'chrono_echo':
+        return { echo_count: this.chronoCount, sensitivity: this.chronoSensitivity };
+      case 'motion_glow':
+        return { palette: this.motionGlowPalette, backdrop: this.motionGlowBackdrop };
+      default:
+        return undefined;
     }
-    if (kind === 'crowd_eraser') {
-      return { persistence: this.eraserPersistence };
-    }
-    return undefined;
   }
 
   _onSelectStackMode(mode) {
@@ -321,11 +406,15 @@ export class Setup extends LitElement {
     const prevKind = this._selectedEffect.controlKind;
     const nextEff = getEffectById(mode);
     this.stackMode = nextEff.id;
-    // Gently pick a sensible default window when switching between trail effects and motion blur.
-    if (nextEff.controlKind === 'motion_blur' && prevKind !== 'motion_blur' && this.stackWindow > 24) {
-      this.stackWindow = Math.min(nextEff.defaultWindow, Math.max(2, this._maxStackWindow));
-    } else if (nextEff.controlKind === 'comet' && prevKind === 'motion_blur' && this.stackWindow < 20) {
-      this.stackWindow = Math.min(nextEff.defaultWindow, Math.max(2, this._maxStackWindow));
+    // Gently pick a sensible default window whenever switching to a different effect family.
+    if (nextEff.controlKind !== prevKind) {
+      if (nextEff.controlKind === 'chromatic_echo') {
+        this.stackWindow = Math.min(nextEff.defaultWindow, this._maxChromaticOffset);
+      } else if (nextEff.controlKind === 'window_queue') {
+        this.stackWindow = Math.min(nextEff.defaultWindow, Math.max(1, this._maxStackWindow));
+      } else if (nextEff.controlKind !== 'crowd_eraser') {
+        this.stackWindow = Math.min(nextEff.defaultWindow, Math.max(2, this._maxStackWindow));
+      }
     }
   }
 
@@ -336,6 +425,20 @@ export class Setup extends LitElement {
     }
     const targetOffset = Math.min(span, Math.max(12, Math.floor(span / 2)));
     return this.startFrame + targetOffset;
+  }
+
+  _revealElement(selector) {
+    this.updateComplete.then(() => {
+      requestAnimationFrame(() => {
+        const el = this.renderRoot.querySelector(selector);
+        if (!el) {
+          return;
+        }
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        const block = el.offsetHeight > window.innerHeight - 108 ? 'start' : 'nearest';
+        el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block });
+      });
+    });
   }
 
   _toggleEffectPreview() {
@@ -349,6 +452,7 @@ export class Setup extends LitElement {
     }
     this.previewOpen = true;
     this._scheduleEffectPreview(true);
+    this._revealElement('#preview-section');
   }
 
   _cancelEffectPreview() {
@@ -405,6 +509,7 @@ export class Setup extends LitElement {
       StackSkipCount: kind === 'window_queue' && this.stackSkip ? parseInt(this.stackSkipCount, 10) || 0 : 0,
       StackMode: this.stackMode,
       EffectParams: this._effectParamsObject(),
+      Deflicker: this.deflicker,
       CompareOriginal: this.previewCompareOriginal,
     };
 
@@ -464,6 +569,10 @@ export class Setup extends LitElement {
     return Math.max(1, this._effectiveSourceFrames);
   }
 
+  get _maxChromaticOffset() {
+    return Math.max(1, Math.floor(this._maxStackWindow / 2));
+  }
+
   get _stackWindowInvalid() {
     if (!this.stack || this.renameOnly) {
       return false;
@@ -474,6 +583,9 @@ export class Setup extends LitElement {
     }
     if (kind === 'window_queue') {
       return !this.stackAll && (this.stackWindow < 1 || this.stackWindow > this._maxStackWindow);
+    }
+    if (kind === 'chromatic_echo') {
+      return this.stackWindow < 1 || this.stackWindow > this._maxChromaticOffset;
     }
     return this.stackWindow < 2 || this.stackWindow > this._maxStackWindow;
   }
@@ -492,7 +604,8 @@ export class Setup extends LitElement {
       profile.Height,
       this.stackWindow,
       this.stackAll,
-      this.stackSkip ? this.stackSkipCount : 1
+      this.stackSkip ? this.stackSkipCount : 1,
+      this._effectParamsObject()
     );
   }
 
@@ -745,7 +858,8 @@ export class Setup extends LitElement {
       StartFrame: this.startFrame,
       EndFrame: this.endFrame,
       Skip: this.skipEnabled ? parseInt(this.skip, 10) || 0 : 0,
-      Stack: this.stack,
+      Deflicker: !this.renameOnly && this.deflicker,
+      Stack: !this.renameOnly && this.stack,
       StackWindow: isWindowQueue && this.stackAll ? 0 : parseInt(this.stackWindow, 10) || 0,
       StackSkipCount: isWindowQueue && this.stackSkip ? parseInt(this.stackSkipCount, 10) || 0 : 0,
       StackMode: this.stackMode,
@@ -861,6 +975,21 @@ export class Setup extends LitElement {
         margin: 24px 0;
       }
 
+      md-outlined-select md-divider {
+        margin: 8px 0;
+      }
+
+      .select-group-header {
+        padding: 10px 16px 4px;
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.55px;
+        color: var(--md-sys-color-primary);
+        user-select: none;
+        pointer-events: none;
+      }
+
       .sidebar-card md-divider {
         margin: 0;
       }
@@ -973,6 +1102,20 @@ export class Setup extends LitElement {
         padding-top: 2px;
       }
 
+      .effect-controls-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+        gap: 16px;
+        align-items: start;
+        padding-top: 2px;
+      }
+
+      .effect-controls-grid md-outlined-text-field,
+      .effect-controls-grid md-outlined-select {
+        width: 100%;
+        min-width: 0;
+      }
+
       .compact-number {
         width: 172px;
       }
@@ -1027,6 +1170,12 @@ export class Setup extends LitElement {
       }
 
       /* Fast Built-In Effect Preview Card */
+      #stacking-section,
+      #preview-section {
+        scroll-margin-top: 84px;
+        scroll-margin-bottom: 24px;
+      }
+
       .preview-section {
         display: flex;
         flex-direction: column;
@@ -1528,6 +1677,20 @@ export class Setup extends LitElement {
                         </div>
                       `
                     : ''}
+
+                  <label class="checkbox-row">
+                    <md-checkbox
+                      id="deflicker-checkbox"
+                      .checked="${this.deflicker}"
+                      @change="${(e) => { this.deflicker = e.target.checked; }}"
+                    ></md-checkbox>
+                    <div>
+                      <div class="checkbox-title">Auto-Deflicker</div>
+                      <div class="checkbox-help">
+                        Smooths subtle brightness flicker between frames during sunrises, sunsets, or changing exposure.
+                      </div>
+                    </div>
+                  </label>
                 `
               : ''}
           </div>
@@ -1624,14 +1787,16 @@ export class Setup extends LitElement {
                 <md-divider></md-divider>
 
                 <!-- Photo Stacking -->
-                <div class="form-section">
+                <div id="stacking-section" class="form-section">
                   <label class="checkbox-row">
                     <md-checkbox
                       id="stack-checkbox"
                       .checked="${this.stack}"
                       @change="${(e) => {
                         this.stack = e.target.checked;
-                        if (!this.stack) {
+                        if (this.stack) {
+                          this._revealElement('#stacking-section');
+                        } else {
                           this._cancelEffectPreview();
                           this.previewLoading = false;
                         }
@@ -1640,7 +1805,7 @@ export class Setup extends LitElement {
                     <div>
                       <div class="checkbox-title">Photo Stacking</div>
                       <div class="checkbox-help">
-                        Blend trailing frames together for star trails, clouds, or light streaks.
+                        Blend trailing frames together for star trails, motion blur, crowd removal, or creative time effects.
                       </div>
                     </div>
                   </label>
@@ -1668,7 +1833,21 @@ export class Setup extends LitElement {
                                   .value="${this.stackMode}"
                                   @change="${(e) => this._onSelectStackMode(e.target.value)}"
                                 >
-                                  ${STACKING_EFFECTS.map(
+                                  <div class="select-group-header" role="presentation" aria-hidden="true">
+                                    Standard Photography
+                                  </div>
+                                  ${STACKING_EFFECTS.filter((item) => item.category !== 'creative').map(
+                                    (item) => html`
+                                      <md-select-option value="${item.id}" ?selected="${this.stackMode === item.id}">
+                                        <div slot="headline">${item.label}</div>
+                                      </md-select-option>
+                                    `
+                                  )}
+                                  <md-divider role="separator"></md-divider>
+                                  <div class="select-group-header" role="presentation" aria-hidden="true">
+                                    Creative &amp; Artistic
+                                  </div>
+                                  ${STACKING_EFFECTS.filter((item) => item.category === 'creative').map(
                                     (item) => html`
                                       <md-select-option value="${item.id}" ?selected="${this.stackMode === item.id}">
                                         <div slot="headline">${item.label}</div>
@@ -1841,6 +2020,238 @@ export class Setup extends LitElement {
                                   `
                                 : ''}
 
+                              ${kind === 'additive_glow'
+                                ? html`
+                                    <div class="subpanel-group">
+                                      <p class="supporting-text">
+                                        Controls how long glowing light trails linger and how strongly crossing sparks and headlights bloom.
+                                      </p>
+                                      <div class="inline-controls">
+                                        <md-outlined-text-field
+                                          class="compact-number"
+                                          label="Glow Trail (frames)"
+                                          type="number"
+                                          min="2"
+                                          max="${this._maxStackWindow}"
+                                          .value="${String(this.stackWindow)}"
+                                          ?error="${this._stackWindowInvalid}"
+                                          error-text="Range 2–${this._maxStackWindow}"
+                                          @input="${(e) => { this.stackWindow = parseInt(e.target.value, 10) || 2; }}"
+                                        ></md-outlined-text-field>
+
+                                        <md-outlined-select
+                                          label="Glow Intensity"
+                                          style="min-width: 220px; flex: 1;"
+                                          .value="${String(this.glowIntensity)}"
+                                          @change="${(e) => { this.glowIntensity = parseInt(e.target.value, 10) || 2; }}"
+                                        >
+                                          ${GLOW_INTENSITY_OPTIONS.map(
+                                            (opt) => html`
+                                              <md-select-option
+                                                value="${String(opt.value)}"
+                                                ?selected="${this.glowIntensity === opt.value}"
+                                              >
+                                                <div slot="headline">${opt.label}</div>
+                                              </md-select-option>
+                                            `
+                                          )}
+                                        </md-outlined-select>
+                                      </div>
+                                    </div>
+                                  `
+                                : ''}
+
+                              ${kind === 'chromatic_echo'
+                                ? html`
+                                    <div class="subpanel-group">
+                                      <p class="supporting-text">
+                                        Larger offsets widen the rainbow fringes around motion; try 8–20 frames to start.
+                                      </p>
+                                      <div class="inline-controls">
+                                        <md-outlined-text-field
+                                          class="compact-number"
+                                          label="Color Offset (frames)"
+                                          type="number"
+                                          min="1"
+                                          max="${this._maxChromaticOffset}"
+                                          .value="${String(this.stackWindow)}"
+                                          ?error="${this._stackWindowInvalid}"
+                                          error-text="Range 1–${this._maxChromaticOffset}"
+                                          @input="${(e) => { this.stackWindow = parseInt(e.target.value, 10) || 1; }}"
+                                        ></md-outlined-text-field>
+                                      </div>
+                                    </div>
+                                  `
+                                : ''}
+
+                              ${kind === 'slit_scan'
+                                ? html`
+                                    <div class="subpanel-group">
+                                      <p class="supporting-text">
+                                        Choose how many frames sweep across the picture at once, the sweep direction, and smooth flow or crisp photo slices.
+                                      </p>
+                                      <div class="effect-controls-grid">
+                                        <md-outlined-text-field
+                                          label="Wave Span (frames)"
+                                          type="number"
+                                          min="2"
+                                          max="${this._maxStackWindow}"
+                                          .value="${String(this.stackWindow)}"
+                                          ?error="${this._stackWindowInvalid}"
+                                          error-text="Range 2–${this._maxStackWindow}"
+                                          @input="${(e) => { this.stackWindow = parseInt(e.target.value, 10) || 2; }}"
+                                        ></md-outlined-text-field>
+
+                                        <md-outlined-select
+                                          label="Sweep Direction"
+                                          .value="${String(this.slitDirection)}"
+                                          @change="${(e) => { this.slitDirection = parseInt(e.target.value, 10) || 0; }}"
+                                        >
+                                          ${SLIT_DIRECTION_OPTIONS.map(
+                                            (opt) => html`
+                                              <md-select-option
+                                                value="${String(opt.value)}"
+                                                ?selected="${this.slitDirection === opt.value}"
+                                              >
+                                                <div slot="headline">${opt.label}</div>
+                                              </md-select-option>
+                                            `
+                                          )}
+                                        </md-outlined-select>
+
+                                        <md-outlined-select
+                                          label="Wave Style"
+                                          .value="${String(this.slitSlices)}"
+                                          @change="${(e) => { this.slitSlices = parseInt(e.target.value, 10) || 0; }}"
+                                        >
+                                          ${SLIT_STYLE_OPTIONS.map(
+                                            (opt) => html`
+                                              <md-select-option
+                                                value="${String(opt.value)}"
+                                                ?selected="${this.slitSlices === opt.value}"
+                                              >
+                                                <div slot="headline">${opt.label}</div>
+                                              </md-select-option>
+                                            `
+                                          )}
+                                        </md-outlined-select>
+                                      </div>
+                                    </div>
+                                  `
+                                : ''}
+
+                              ${kind === 'chrono_echo'
+                                ? html`
+                                    <div class="subpanel-group">
+                                      <p class="supporting-text">
+                                        Controls how many fading afterimage clones trail behind each moving subject and how far apart they appear.
+                                      </p>
+                                      <div class="effect-controls-grid">
+                                        <md-outlined-text-field
+                                          label="Clone Spacing (frames)"
+                                          type="number"
+                                          min="2"
+                                          max="${this._maxStackWindow}"
+                                          .value="${String(this.stackWindow)}"
+                                          ?error="${this._stackWindowInvalid}"
+                                          error-text="Range 2–${this._maxStackWindow}"
+                                          @input="${(e) => { this.stackWindow = parseInt(e.target.value, 10) || 2; }}"
+                                        ></md-outlined-text-field>
+
+                                        <md-outlined-select
+                                          label="Clone Count"
+                                          .value="${String(this.chronoCount)}"
+                                          @change="${(e) => { this.chronoCount = parseInt(e.target.value, 10) || 5; }}"
+                                        >
+                                          ${CHRONO_COUNT_OPTIONS.map(
+                                            (opt) => html`
+                                              <md-select-option
+                                                value="${String(opt.value)}"
+                                                ?selected="${this.chronoCount === opt.value}"
+                                              >
+                                                <div slot="headline">${opt.label}</div>
+                                              </md-select-option>
+                                            `
+                                          )}
+                                        </md-outlined-select>
+
+                                        <md-outlined-select
+                                          label="Motion Sensitivity"
+                                          .value="${String(this.chronoSensitivity)}"
+                                          @change="${(e) => { this.chronoSensitivity = parseInt(e.target.value, 10) || 2; }}"
+                                        >
+                                          ${CHRONO_SENSITIVITY_OPTIONS.map(
+                                            (opt) => html`
+                                              <md-select-option
+                                                value="${String(opt.value)}"
+                                                ?selected="${this.chronoSensitivity === opt.value}"
+                                              >
+                                                <div slot="headline">${opt.label}</div>
+                                              </md-select-option>
+                                            `
+                                          )}
+                                        </md-outlined-select>
+                                      </div>
+                                    </div>
+                                  `
+                                : ''}
+
+                              ${kind === 'motion_glow'
+                                ? html`
+                                    <div class="subpanel-group">
+                                      <p class="supporting-text">
+                                        Adjust trail length, glow color palette, and how strongly the background dims behind motion.
+                                      </p>
+                                      <div class="effect-controls-grid">
+                                        <md-outlined-text-field
+                                          label="Trail Length (frames)"
+                                          type="number"
+                                          min="2"
+                                          max="${this._maxStackWindow}"
+                                          .value="${String(this.stackWindow)}"
+                                          ?error="${this._stackWindowInvalid}"
+                                          error-text="Range 2–${this._maxStackWindow}"
+                                          @input="${(e) => { this.stackWindow = parseInt(e.target.value, 10) || 2; }}"
+                                        ></md-outlined-text-field>
+
+                                        <md-outlined-select
+                                          label="Glow Palette"
+                                          .value="${String(this.motionGlowPalette)}"
+                                          @change="${(e) => { this.motionGlowPalette = parseInt(e.target.value, 10) || 0; }}"
+                                        >
+                                          ${GLOW_PALETTE_OPTIONS.map(
+                                            (opt) => html`
+                                              <md-select-option
+                                                value="${String(opt.value)}"
+                                                ?selected="${this.motionGlowPalette === opt.value}"
+                                              >
+                                                <div slot="headline">${opt.label}</div>
+                                              </md-select-option>
+                                            `
+                                          )}
+                                        </md-outlined-select>
+
+                                        <md-outlined-select
+                                          label="Background Style"
+                                          .value="${String(this.motionGlowBackdrop)}"
+                                          @change="${(e) => { this.motionGlowBackdrop = parseInt(e.target.value, 10) || 0; }}"
+                                        >
+                                          ${GLOW_BACKDROP_OPTIONS.map(
+                                            (opt) => html`
+                                              <md-select-option
+                                                value="${String(opt.value)}"
+                                                ?selected="${this.motionGlowBackdrop === opt.value}"
+                                              >
+                                                <div slot="headline">${opt.label}</div>
+                                              </md-select-option>
+                                            `
+                                          )}
+                                        </md-outlined-select>
+                                      </div>
+                                    </div>
+                                  `
+                                : ''}
+
                               ${ramTooHigh
                                 ? html`
                                     <div class="ram-warning" role="alert">
@@ -1865,7 +2276,7 @@ export class Setup extends LitElement {
                                 : ''}
 
                               <!-- Sub-Second Live Effect Preview -->
-                              <div class="preview-section">
+                              <div id="preview-section" class="preview-section">
                                 <div class="preview-toolbar">
                                   <div class="preview-toolbar-left">
                                     <md-filled-tonal-button
@@ -2076,6 +2487,15 @@ export class Setup extends LitElement {
                 `
               : ''}
 
+            ${this.deflicker && !this.renameOnly
+              ? html`
+                  <div class="summary-row">
+                    <span class="summary-row-label">Exposure</span>
+                    <span class="summary-row-value">Auto-Deflicker</span>
+                  </div>
+                `
+              : ''}
+
             ${this.stack && !this.renameOnly
               ? (() => {
                   const summary = formatEffectSummary(this.stackMode, {
@@ -2085,6 +2505,13 @@ export class Setup extends LitElement {
                     stackSkipCount: this.stackSkipCount,
                     falloff: this.cometFalloff,
                     persistence: this.eraserPersistence,
+                    intensity: this.glowIntensity,
+                    direction: this.slitDirection,
+                    slices: this.slitSlices,
+                    echoCount: this.chronoCount,
+                    sensitivity: this.chronoSensitivity,
+                    palette: this.motionGlowPalette,
+                    backdrop: this.motionGlowBackdrop,
                   });
                   return html`
                     <div class="summary-row">

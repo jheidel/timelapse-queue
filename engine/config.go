@@ -52,6 +52,7 @@ type baseConfig struct {
 	StackSkipCount    int
 	StackMode         string
 	EffectParams      map[string]float64 `json:"EffectParams,omitempty"`
+	Deflicker         bool               `json:"Deflicker,omitempty"`
 	FrameRate         int
 	OutputProfileName string
 
@@ -69,6 +70,7 @@ func (f *baseConfig) GetConvertOptions() *ConvertOptions {
 		StackSkipCount: f.StackSkipCount,
 		StackMode:      f.StackMode,
 		EffectParams:   f.EffectParams,
+		Deflicker:      f.Deflicker,
 		ProfileCPU:     f.ProfileCPU,
 		ProfileMem:     f.ProfileMem,
 		RenameOnly:     f.RenameOnly,
@@ -165,6 +167,14 @@ func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) erro
 			if f.StackSkipCount < 0 || f.StackSkipCount > smax || (f.StackWindow > 0 && f.StackSkipCount > f.StackWindow) {
 				return fmt.Errorf("stacking skip count out of range")
 			}
+		} else if f.StackMode == process.EffectChromaticEcho {
+			maxOff := smax / 2
+			if maxOff < 1 {
+				maxOff = 1
+			}
+			if f.StackWindow < 1 || f.StackWindow > maxOff {
+				return fmt.Errorf("chromatic time separation out of range 1..%d", maxOff)
+			}
 		} else if f.StackMode != process.EffectCrowdEraser {
 			if f.StackWindow < 2 || f.StackWindow > smax {
 				return fmt.Errorf("effect window out of range 2..%d", smax)
@@ -180,8 +190,14 @@ func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) erro
 			return err
 		}
 		if est := eff.EstimateMemoryBytes(outp.Width, outp.Height); est > MaxEffectMemoryBytes {
+			if f.StackMode == process.EffectMotionBlurAvg {
+				return fmt.Errorf(
+					"this frame window (%d) is too large for %dx%d processing; try a smaller window or switch to Smooth ND",
+					f.StackWindow, outp.Width, outp.Height,
+				)
+			}
 			return fmt.Errorf(
-				"this frame window (%d) is too large for %dx%d processing; try a smaller window or switch to Smooth Motion Blur",
+				"this frame window (%d) is too large for %dx%d processing; try a smaller window",
 				f.StackWindow, outp.Width, outp.Height,
 			)
 		}
@@ -194,6 +210,9 @@ func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) erro
 	if f.RenameOnly {
 		if f.Stack {
 			return fmt.Errorf("Stacking unsupported with rename")
+		}
+		if f.Deflicker {
+			return fmt.Errorf("Auto-deflicker unsupported with rename")
 		}
 	}
 

@@ -132,6 +132,10 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 	}
 	imagec, imerrc = transform.Process(ctx, imagec, imerrc)
 
+	if opts.Deflicker {
+		imagec, imerrc = process.NewDeflicker().Process(ctx, imagec, imerrc)
+	}
+
 	if opts.Stack {
 		eff, err := process.BuildEffect(process.EffectConfig{
 			Mode:   opts.StackMode,

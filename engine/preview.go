@@ -47,6 +47,7 @@ type previewRequest struct {
 	StackSkipCount  int
 	StackMode       string
 	EffectParams    map[string]float64
+	Deflicker       bool
 	CompareOriginal bool
 }
 
@@ -267,49 +268,94 @@ func buildPreviewSampleIndices(startFrame, endFrame, sourceSkip, targetIdx int, 
 	if len(seq) == 0 {
 		return []int{targetIdx}, 1
 	}
-	if req.CompareOriginal || !req.Stack {
+	if req.CompareOriginal || (!req.Stack && !req.Deflicker) {
 		return []int{seq[len(seq)-1]}, 1
 	}
 
 	// Determine how many sequence frames of history are needed for the effect at
 	// seq[len(seq)-1].
 	needed := len(seq)
-	switch req.StackMode {
-	case process.EffectLighten, process.EffectDarken, process.EffectLumaLighten, process.EffectLumaDarken:
-		if req.StackWindow > 0 && req.StackWindow < needed {
-			needed = req.StackWindow
+	if !req.Stack && req.Deflicker {
+		if 20 < needed {
+			needed = 20
 		}
-	case process.EffectCometLighten, process.EffectCometDarken:
-		w := req.StackWindow
-		if w < 2 {
-			w = 60
-		}
-		// ~1.5x trail length lets exponential tails settle faithfully.
-		hist := int(math.Ceil(float64(w) * 1.5))
-		if hist < needed {
-			needed = hist
-		}
-	case process.EffectMotionBlurEMA:
-		w := req.StackWindow
-		if w < 2 {
-			w = 12
-		}
-		hist := w * 2
-		if hist < needed {
-			needed = hist
-		}
-	case process.EffectMotionBlurAvg:
-		w := req.StackWindow
-		if w < 2 {
-			w = 12
-		}
-		if w < needed {
-			needed = w
-		}
-	case process.EffectCrowdEraser:
-		// 30 frames of history gives a realistic preview of moving-subject removal.
-		if 32 < needed {
-			needed = 32
+	} else {
+		switch req.StackMode {
+		case process.EffectLighten, process.EffectDarken, process.EffectLumaLighten, process.EffectLumaDarken:
+			if req.StackWindow > 0 && req.StackWindow < needed {
+				needed = req.StackWindow
+			}
+		case process.EffectCometLighten, process.EffectCometDarken:
+			w := req.StackWindow
+			if w < 2 {
+				w = 60
+			}
+			// ~1.5x trail length lets exponential tails settle faithfully.
+			hist := int(math.Ceil(float64(w) * 1.5))
+			if hist < needed {
+				needed = hist
+			}
+		case process.EffectMotionBlurEMA:
+			w := req.StackWindow
+			if w < 2 {
+				w = 12
+			}
+			hist := w * 2
+			if hist < needed {
+				needed = hist
+			}
+		case process.EffectMotionBlurAvg:
+			w := req.StackWindow
+			if w < 2 {
+				w = 12
+			}
+			if w < needed {
+				needed = w
+			}
+		case process.EffectCrowdEraser:
+			// 30 frames of history gives a realistic preview of moving-subject removal.
+			if 32 < needed {
+				needed = 32
+			}
+		case process.EffectAdditiveGlow, process.EffectMotionGlow:
+			w := req.StackWindow
+			if w < 2 {
+				w = 40
+			}
+			hist := int(math.Ceil(float64(w) * 1.5))
+			if hist < needed {
+				needed = hist
+			}
+		case process.EffectChromaticEcho:
+			off := req.StackWindow
+			if off < 1 {
+				off = 8
+			}
+			hist := 2*off + 1
+			if hist < needed {
+				needed = hist
+			}
+		case process.EffectSlitScan:
+			span := req.StackWindow
+			if span < 2 {
+				span = 60
+			}
+			if span < needed {
+				needed = span
+			}
+		case process.EffectChronoEcho:
+			sp := req.StackWindow
+			if sp < 2 {
+				sp = 12
+			}
+			count := int(math.Round(req.EffectParams["echo_count"]))
+			if count < 2 || count > 7 {
+				count = 5
+			}
+			hist := count*sp + 1
+			if hist < needed {
+				needed = hist
+			}
 		}
 	}
 
@@ -511,39 +557,54 @@ func (h *PreviewHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var result *image.RGBA
-	if req.CompareOriginal || !req.Stack || len(frames) == 1 {
+	if req.CompareOriginal || (!req.Stack && !req.Deflicker) || len(frames) == 1 {
 		result = frames[len(frames)-1]
 	} else {
-		// Scale window/skip proportionally when frames were subsampled for speed.
-		effWin := req.StackWindow
-		effSkip := req.StackSkipCount
-		if sampleStep > 1 {
-			if effWin > 0 {
-				effWin = int(math.Round(float64(effWin) / float64(sampleStep)))
-				if effWin < 2 {
-					effWin = 2
+		var eff process.TemporalEffect
+		if req.Stack {
+			// Scale window/skip proportionally when frames were subsampled for speed.
+			effWin := req.StackWindow
+			effSkip := req.StackSkipCount
+			if sampleStep > 1 {
+				if effWin > 0 {
+					effWin = int(math.Round(float64(effWin) / float64(sampleStep)))
+					minW := 2
+					if req.StackMode == process.EffectChromaticEcho {
+						minW = 1
+					}
+					if effWin < minW {
+						effWin = minW
+					}
+				}
+				if effSkip > 1 {
+					effSkip = int(math.Round(float64(effSkip) / float64(sampleStep)))
 				}
 			}
-			if effSkip > 1 {
-				effSkip = int(math.Round(float64(effSkip) / float64(sampleStep)))
+			var err error
+			eff, err = process.BuildEffect(process.EffectConfig{
+				Mode:   req.StackMode,
+				Window: effWin,
+				Skip:   effSkip,
+				Params: req.EffectParams,
+			})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
 			}
-		}
-		eff, err := process.BuildEffect(process.EffectConfig{
-			Mode:   req.StackMode,
-			Window: effWin,
-			Skip:   effSkip,
-			Params: req.EffectParams,
-		})
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
 		}
 
 		effCtx, effCancel := context.WithCancel(ctx)
 		defer effCancel()
 		inc := make(chan *image.RGBA)
 		errc := make(chan error, 1)
-		outc, _ := eff.Process(effCtx, inc, errc)
+		var stageOut <-chan *image.RGBA = inc
+		if req.Deflicker {
+			stageOut, _ = process.NewDeflicker().Process(effCtx, stageOut, errc)
+		}
+		if eff != nil {
+			stageOut, _ = eff.Process(effCtx, stageOut, errc)
+		}
+		outc := stageOut
 		var feedWg sync.WaitGroup
 		feedWg.Add(1)
 		go func() {
