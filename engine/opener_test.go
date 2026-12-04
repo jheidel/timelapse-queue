@@ -128,7 +128,7 @@ func TestDeleteJobFilesAndOutputSystemPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
 
 	q, err := NewJobQueueWithStore(store, fb)
 	if err != nil {
@@ -136,12 +136,11 @@ func TestDeleteJobFilesAndOutputSystemPath(t *testing.T) {
 	}
 	q.SetOpenPathPrefix(`Z:\`)
 
-	blockActive := make(chan struct{})
 	q.convertFn = func(ctx context.Context, config Config, timelapse filebrowse.ITimelapse, progress chan<- int) error {
 		defer close(progress)
 		if config.GetFilename() == "blocking.mp4" {
-			<-blockActive
-			return nil
+			<-ctx.Done()
+			return ctx.Err()
 		}
 		if !config.GetConvertOptions().RenameOnly {
 			if err := os.WriteFile(timelapse.GetOutputFullPath(config.GetFilename()), []byte("mp4data"), 0644); err != nil {
@@ -151,16 +150,17 @@ func TestDeleteJobFilesAndOutputSystemPath(t *testing.T) {
 		if err := os.WriteFile(timelapse.GetOutputFullPath(config.GetDebugFilename()), []byte("logdata"), 0644); err != nil {
 			return err
 		}
-		progress <- 100
+		select {
+		case progress <- 100:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		return nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	go q.Loop(ctx)
-	defer func() {
-		close(blockActive)
-		cancel()
-	}()
+	// Register loop cleanup AFTER store cleanup so LIFO cleanup stops the loop
+	// completely before closing SQLite or deleting t.TempDir().
+	startTestLoop(t, q)
 
 	tl, err := fb.GetTimelapse(tlPath)
 	if err != nil {

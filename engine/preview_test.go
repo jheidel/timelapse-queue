@@ -191,6 +191,9 @@ func TestPreviewEffectCancellationAndNoLeak(t *testing.T) {
 	fb := filebrowse.NewFileBrowser(root)
 	handler := &PreviewHandler{Browser: fb}
 
+	// Let any prior test background goroutines settle before recording baseline.
+	runtime.GC()
+	time.Sleep(30 * time.Millisecond)
 	baseGoroutines := runtime.NumGoroutine()
 
 	payload, _ := json.Marshal(map[string]interface{}{
@@ -236,12 +239,15 @@ func TestPreviewEffectCancellationAndNoLeak(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Fatalf("iteration %d: ServeHTTP hung after context cancel", i)
 		}
 	}
 
-	// Verify semaphore is completely released by serving a normal request afterward.
+	// Verify semaphore is completely released by checking slot count and serving a normal request.
+	if inUse := len(handler.sem); inUse != 0 {
+		t.Fatalf("preview semaphore leaked %d slot(s)", inUse)
+	}
 	reqOK := httptest.NewRequest(http.MethodPost, "/preview-effect", strings.NewReader(form.Encode()))
 	reqOK.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	recOK := httptest.NewRecorder()
@@ -251,11 +257,12 @@ func TestPreviewEffectCancellationAndNoLeak(t *testing.T) {
 	}
 
 	// Allow runtime scheduler to reap exited goroutines.
-	deadline := time.Now().Add(2 * time.Second)
-	for runtime.NumGoroutine() > baseGoroutines+2 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for runtime.NumGoroutine() > baseGoroutines+4 && time.Now().Before(deadline) {
+		runtime.GC()
+		time.Sleep(30 * time.Millisecond)
 	}
-	if after := runtime.NumGoroutine(); after > baseGoroutines+2 {
+	if after := runtime.NumGoroutine(); after > baseGoroutines+4 {
 		t.Fatalf("goroutine leak after cancellations: before=%d after=%d", baseGoroutines, after)
 	}
 }

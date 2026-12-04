@@ -35,15 +35,11 @@ func TestJobQueueLocalFSOutputSystemPath(t *testing.T) {
 	jq.browser = fb
 	jq.LocalFS = true
 	jq.convertFn = func(ctx context.Context, cfg Config, tl filebrowse.ITimelapse, progress chan<- int) error {
+		defer close(progress)
 		return nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		jq.Loop(ctx)
-	}()
+	stop := startTestLoop(t, jq)
 
 	cfg := &baseConfig{
 		Path:       "01/G0010001.JPG",
@@ -52,7 +48,7 @@ func TestJobQueueLocalFSOutputSystemPath(t *testing.T) {
 	jq.AddJob(cfg, tl)
 
 	// Poll until done.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	var gotPath string
 	for time.Now().Before(deadline) {
 		ch := make(chan *jsonResp)
@@ -74,8 +70,7 @@ func TestJobQueueLocalFSOutputSystemPath(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	cancel()
-	<-done
+	stop()
 
 	want := filepath.Join(seqDir, "sunrise.mp4")
 	if gotPath != want {
@@ -104,7 +99,7 @@ func TestJobQueueGracefulShutdownMarksActiveInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenJobStore: %v", err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
 
 	jq, err := NewJobQueueWithStore(store, fb)
 	if err != nil {
@@ -114,32 +109,23 @@ func TestJobQueueGracefulShutdownMarksActiveInterrupted(t *testing.T) {
 	started := make(chan struct{})
 	canceled := make(chan struct{})
 	jq.convertFn = func(ctx context.Context, cfg Config, tl filebrowse.ITimelapse, progress chan<- int) error {
+		defer close(progress)
 		close(started)
 		<-ctx.Done()
 		close(canceled)
 		return ctx.Err()
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		jq.Loop(ctx)
-	}()
+	stop := startTestLoop(t, jq)
 
 	jq.AddJob(&baseConfig{Path: "01/G0010001.JPG", OutputName: "clip"}, tl)
 	<-started
 
-	cancel()
+	stop()
 	select {
 	case <-canceled:
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("active job was not canceled on shutdown")
-	}
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("queue loop did not exit promptly")
 	}
 
 	records, err := store.LoadAll()

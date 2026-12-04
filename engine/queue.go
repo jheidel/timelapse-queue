@@ -387,7 +387,13 @@ func (q *JobQueue) retryJob(ctx context.Context, ID int) error {
 }
 
 func (q *JobQueue) maybeStartNext(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	for q.current == nil {
+		if ctx.Err() != nil {
+			return
+		}
 		j := q.nextJob()
 		if j == nil {
 			return // No jobs remaining.
@@ -412,7 +418,7 @@ func (q *JobQueue) maybeStartNext(ctx context.Context) {
 		q.persistJob(j)
 
 		jobCtx, cancel := context.WithCancel(ctx)
-		q.jobdonec = make(chan error)
+		q.jobdonec = make(chan error, 1)
 		q.jobprogressc = make(chan int)
 		j.cancelf = cancel
 		go func(job *Job, progressc chan int, donec chan error) {

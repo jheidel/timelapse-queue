@@ -49,6 +49,29 @@ func testConfig(path, outputName string) *baseConfig {
 	}
 }
 
+func startTestLoop(t *testing.T, q *JobQueue) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		q.Loop(ctx)
+	}()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Errorf("timed out waiting for JobQueue.Loop to stop")
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
 func waitForState(t *testing.T, q *JobQueue, id int, want jobState) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -98,22 +121,21 @@ func TestPersistenceRestartInterruptedAndResumePending(t *testing.T) {
 	}
 
 	started := make(chan struct{})
-	release := make(chan struct{})
 	q1.convertFn = func(ctx context.Context, cfg Config, tl filebrowse.ITimelapse, progress chan<- int) error {
 		defer close(progress)
 		// Write a partial output file as FFmpeg would before crashing.
 		_ = os.WriteFile(tl.GetOutputFullPath(cfg.GetFilename()), []byte("partial"), 0644)
-		progress <- 42
-		close(started)
 		select {
-		case <-release:
+		case progress <- 42:
 		case <-ctx.Done():
+			return ctx.Err()
 		}
+		close(started)
+		<-ctx.Done()
 		return errors.New("killed")
 	}
 
-	ctx1, cancel1 := context.WithCancel(context.Background())
-	go q1.Loop(ctx1)
+	stop1 := startTestLoop(t, q1)
 
 	tl, err := fb.GetTimelapse(tlPath)
 	if err != nil {
@@ -125,10 +147,12 @@ func TestPersistenceRestartInterruptedAndResumePending(t *testing.T) {
 	waitForState(t, q1, 1, StateActive)
 	waitForState(t, q1, 2, StatePending)
 
-	// Simulate abrupt server stop: stop queue loop BEFORE release so DB still has job 1 active!
-	cancel1()
-	time.Sleep(50 * time.Millisecond)
-	close(release)
+	// Stop loop cleanly, then set job 1 back to "active" in SQLite to simulate
+	// an abrupt SIGKILL/power-loss crash where shutdown persistence never ran.
+	stop1()
+	if err := store1.db.Model(&JobRecord{}).Where("id = ?", 1).Update("state", string(StateActive)).Error; err != nil {
+		t.Fatalf("simulate active crash state: %v", err)
+	}
 	if err := store1.Close(); err != nil {
 		t.Fatalf("close store1: %v", err)
 	}
@@ -138,7 +162,7 @@ func TestPersistenceRestartInterruptedAndResumePending(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenJobStore 2: %v", err)
 	}
-	defer store2.Close()
+	t.Cleanup(func() { _ = store2.Close() })
 
 	q2, err := NewJobQueueWithStore(store2, fb)
 	if err != nil {
@@ -166,13 +190,15 @@ func TestPersistenceRestartInterruptedAndResumePending(t *testing.T) {
 		mu.Lock()
 		ranOutputs = append(ranOutputs, cfg.GetFilename())
 		mu.Unlock()
-		progress <- 100
+		select {
+		case progress <- 100:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		return nil
 	}
 
-	ctx2, cancel2 := context.WithCancel(context.Background())
-	defer cancel2()
-	go q2.Loop(ctx2)
+	startTestLoop(t, q2)
 
 	// Job 2 should automatically start and finish while job 1 stays interrupted.
 	waitForState(t, q2, 2, StateDone)
@@ -221,8 +247,7 @@ func TestRetryFailedAndRemovePersistence(t *testing.T) {
 		return nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	go q.Loop(ctx)
+	stop := startTestLoop(t, q)
 
 	tl, _ := fb.GetTimelapse(tlPath)
 	q.AddJob(testConfig(tlPath, "flaky"), tl)
@@ -238,7 +263,7 @@ func TestRetryFailedAndRemovePersistence(t *testing.T) {
 	if rec := postOp(q.ServeRemove, "/queue-remove", 1); rec.Code != http.StatusOK {
 		t.Fatalf("remove job returned %d: %s", rec.Code, rec.Body.String())
 	}
-	cancel()
+	stop()
 	store.Close()
 
 	store2, err := OpenJobStore(dbPath)
@@ -277,8 +302,7 @@ func TestRemoveFinishedJobs(t *testing.T) {
 		return nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	go q.Loop(ctx)
+	stop := startTestLoop(t, q)
 
 	tl, _ := fb.GetTimelapse(tlPath)
 	q.AddJob(testConfig(tlPath, "ok1"), tl)
@@ -315,7 +339,7 @@ func TestRemoveFinishedJobs(t *testing.T) {
 		t.Fatalf("ServeRemoveFinished status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	cancel()
+	stop()
 	store.Close()
 
 	store2, err := OpenJobStore(dbPath)
