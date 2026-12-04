@@ -1,0 +1,12 @@
+.git
+.gitignore
+docs
+testing
+IMPROVEMENT.md
+README.md
+docker-run.sh
+timelapse.service
+timelapse-queue
+bindata.go
+web/node_modules
+web/build
