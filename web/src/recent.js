@@ -1,5 +1,6 @@
 const STORAGE_KEY = 'tq-recent-timelapses';
 const LAST_JOB_KEY = 'tq-last-job-config';
+const SETUP_PRESET_KEY = 'tq-setup-preset';
 const MAX_RECENT = 5;
 
 export function normalizeDirPath(p) {
@@ -137,6 +138,50 @@ export function getLastJobConfig(storage = window.localStorage) {
       return null;
     }
     return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Save a generic job configuration preset (e.g. when duplicating any queued job's settings)
+ * keyed by preset ID in sessionStorage so it doesn't overwrite the "last submitted job" shortcut.
+ */
+export function saveSetupPreset(key, config, storage = window.sessionStorage) {
+  if (!key || !config || !config.Path) {
+    return;
+  }
+  try {
+    storage.setItem(SETUP_PRESET_KEY, JSON.stringify({ key: String(key), config }));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+/**
+ * Load a stored generic setup preset if its key matches.
+ */
+export function getSetupPreset(key, storage = window.sessionStorage) {
+  if (!key) {
+    return null;
+  }
+  try {
+    const raw = storage.getItem(SETUP_PRESET_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw);
+    if (
+      !parsed ||
+      parsed.key !== String(key) ||
+      !parsed.config ||
+      typeof parsed.config !== 'object' ||
+      typeof parsed.config.Path !== 'string' ||
+      !parsed.config.Path.trim()
+    ) {
+      return null;
+    }
+    return parsed.config;
   } catch {
     return null;
   }

@@ -23,10 +23,11 @@ import (
 )
 
 var (
-	port     = flag.Int("port", 8080, "Port to host web frontend (http).")
-	portSSL  = flag.Int("port_ssl", 8443, "Port to host web frontend (https). Requires cert files set in env.")
-	root     = flag.String("root", "/home/jeff", "Filesystem root.")
-	stateDir = flag.String("state_dir", "", "Directory to persist queue state (SQLite DB). Empty keeps state in memory.")
+	port           = flag.Int("port", 8080, "Port to host web frontend (http).")
+	portSSL        = flag.Int("port_ssl", 8443, "Port to host web frontend (https). Requires cert files set in env.")
+	root           = flag.String("root", "/home/jeff", "Filesystem root.")
+	stateDir       = flag.String("state_dir", "", "Directory to persist queue state (SQLite DB). Empty keeps state in memory.")
+	openPathPrefix = flag.String("open_path_prefix", "", "Client-visible folder prefix for Open links (e.g. Z:\\ or /media/timelapses/). Falls back to OPEN_PATH_PREFIX env var.")
 
 	// Timestamp that can be set with ldflags for versioning.
 	// Expected to be empty, or unix seconds.
@@ -89,6 +90,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("Unable to initialize job queue: %v", err)
 	}
+	prefix := *openPathPrefix
+	if prefix == "" {
+		prefix = os.Getenv("OPEN_PATH_PREFIX")
+	}
+	jq.SetOpenPathPrefix(prefix)
+	if jq.OpenPathPrefix != "" {
+		log.Infof("Configured client Open path prefix: %s", jq.OpenPathPrefix)
+	}
 	go jq.Loop(context.Background())
 
 	eng := &engine.TestServer{
@@ -97,6 +106,9 @@ func main() {
 	}
 	previewer := &engine.PreviewHandler{
 		Browser: fb,
+	}
+	opener := &engine.OpenerHandler{
+		OpenPathPrefix: jq.OpenPathPrefix,
 	}
 
 	go func() {
@@ -109,8 +121,12 @@ func main() {
 		http.Handle("/queue", jq)
 		http.HandleFunc("/queue-cancel", jq.ServeCancel)
 		http.HandleFunc("/queue-remove", jq.ServeRemove)
+		http.HandleFunc("/queue-delete", jq.ServeDelete)
 		http.HandleFunc("/queue-remove-finished", jq.ServeRemoveFinished)
 		http.HandleFunc("/queue-retry", jq.ServeRetry)
+		http.HandleFunc("/opener/windows", opener.ServeWindows)
+		http.HandleFunc("/opener/macos", opener.ServeMac)
+		http.HandleFunc("/opener/linux", opener.ServeLinux)
 		http.HandleFunc("/profiles", engine.ServeProfiles)
 		http.Handle("/metrics", promhttp.Handler())
 		http.Handle("/",

@@ -39,7 +39,12 @@ export class TimelapseQueueApp extends LitElement {
     this._onRouteChange = this._syncFromLocation.bind(this);
     this._onToast = (e) => {
       const snackbar = this.renderRoot.querySelector('#snackbar');
-      if (snackbar && e.detail) {
+      if (!snackbar || !e.detail) {
+        return;
+      }
+      if (typeof e.detail === 'object' && e.detail.message) {
+        snackbar.show(e.detail.message, e.detail);
+      } else {
         snackbar.show(String(e.detail));
       }
     };

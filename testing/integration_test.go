@@ -61,6 +61,8 @@ func TestIntegration(t *testing.T) {
 
 	queue_done := `document.querySelector("tq-app").shadowRoot.querySelector("tq-queue").shadowRoot.querySelector("div.queue-item.queue-done")`
 
+	more_button := `document.querySelector("tq-app").shadowRoot.querySelector("tq-queue").shadowRoot.querySelector("div.queue-item.queue-done .more-button")`
+
 	remove_job := `document.querySelector("tq-app").shadowRoot.querySelector("tq-queue").shadowRoot.querySelector("div.queue-item.queue-done .remove-button")`
 
 	// TODO: chromedp.Click doesn't seem to work, uncaught exceptions?
@@ -112,7 +114,10 @@ func TestIntegration(t *testing.T) {
 		// Wait for timelapse conversion to complete.
 		chromedp.Func(shortSleep),
 		chromedp.WaitVisible(chromedp.JSPath(queue_done)),
-		// Remove the finished job.
+		// Remove the finished job from the row overflow menu.
+		chromedp.WaitVisible(chromedp.JSPath(more_button)),
+		chromedp.Func(shortSleep),
+		chromedp.Evaluate[chromedp.Void](more_button+".click(); true;"),
 		chromedp.WaitVisible(chromedp.JSPath(remove_job)),
 		chromedp.Func(shortSleep),
 		chromedp.Evaluate[chromedp.Void](remove_job+".click(); true;"),

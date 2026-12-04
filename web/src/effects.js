@@ -10,9 +10,9 @@ export const FALLOFF_OPTIONS = [
 ];
 
 export const ERASER_OPTIONS = [
-  { value: 1, label: 'Light — Brief cars or birds' },
-  { value: 2, label: 'Balanced — Hikers, cars & planes' },
-  { value: 3, label: 'Strong — Heavy crowds & busy roads' },
+  { value: 1, label: 'Light: Brief cars or birds' },
+  { value: 2, label: 'Balanced: Hikers, cars & planes' },
+  { value: 3, label: 'Strong: Heavy crowds & busy roads' },
 ];
 
 export const GLOW_INTENSITY_OPTIONS = [
@@ -142,7 +142,7 @@ export const STACKING_EFFECTS = [
     defaultWindow: 12,
     shortDesc: 'Blends consecutive frames like a slow shutter to smooth choppy clouds, waterfalls, and crowds.',
     guideDesc:
-      'Works like a virtual neutral-density (ND) filter dragging the camera shutter open. Smooths out choppy timelapse motion and turns waterfalls, ocean surf, windy clouds, or busy plazas into silky, flowing streams — even on long 4K or 12MP sequences.',
+      'Works like a virtual neutral-density (ND) filter dragging the camera shutter open. Smooths out choppy timelapse motion and turns waterfalls, ocean surf, windy clouds, or busy plazas into silky, flowing streams, even on long 4K or 12MP sequences.',
     bestFor: 'Waterfalls, ocean waves, fast windy clouds, smoothing choppy intervals, crowds.',
   },
   {
@@ -202,9 +202,9 @@ export const STACKING_EFFECTS = [
     shortLabel: 'Time-Slice Wave',
     controlKind: 'slit_scan',
     defaultWindow: 60,
-    shortDesc: 'Sweeps different moments in time across the frame at once — watching sunrise or clouds flow as a living wave.',
+    shortDesc: 'Sweeps different moments in time across the frame at once, watching sunrise or clouds flow as a living wave.',
     guideDesc:
-      'Displays a progressive range of moments simultaneously across the image — as a smooth flowing wave or crisp synchronized photo bands. Watch golden sunrise chase twilight across a mountain range or clouds ripple outward from the center.',
+      'Displays a progressive range of moments simultaneously across the image, as a smooth flowing wave or crisp synchronized photo bands. Watch golden sunrise chase twilight across a mountain range or clouds ripple outward from the center.',
     bestFor: 'Sunrises and sunsets, drifting cloudscapes, changing tides, dramatic sky transitions.',
   },
   {
@@ -214,7 +214,7 @@ export const STACKING_EFFECTS = [
     shortLabel: 'Ghost Clones',
     controlKind: 'chrono_echo',
     defaultWindow: 12,
-    shortDesc: 'Leaves crisp translucent afterimage clones trailing behind any moving subject — bright or dark.',
+    shortDesc: 'Leaves crisp translucent afterimage clones trailing behind any moving subject, bright or dark.',
     guideDesc:
       'Separates moving subjects from the steady background and trails a sequence of softly fading ghostly clones behind them. Unlike Lighten or Darken, it works on colorful subjects crossing both bright snow and dark trees.',
     bestFor: 'Hikers, climbers, skiers, ferries and boats, wildlife, action sequences.',
@@ -228,7 +228,7 @@ export const STACKING_EFFECTS = [
     defaultWindow: 35,
     shortDesc: 'Highlights invisible currents of motion (wind, waves, traffic) as glowing luminous trails over the scene.',
     guideDesc:
-      'Detects movement between frames and paints it as smooth, glowing trails of color over a moody landscape, original scene, or dark canvas — turning wind rippling across trees, drifting fog, and city traffic into glowing ribbons.',
+      'Detects movement between frames and paints it as smooth, glowing trails of color over a moody landscape, original scene, or dark canvas, turning wind rippling across trees, drifting fog, and city traffic into glowing ribbons.',
     bestFor: 'Wind across alpine trees or meadows, drifting fog, harbor boats, city traffic.',
   },
 ];
@@ -351,7 +351,7 @@ export function formatEffectSummary(mode, opts = {}) {
       const pOpt = ERASER_OPTIONS.find((o) => o.value === Number(persistence || 2)) || ERASER_OPTIONS[1];
       return {
         primary: eff.shortLabel,
-        sub: `Strength: ${pOpt.label.split(' — ')[0]}`,
+        sub: `Strength: ${pOpt.label.split(':')[0]}`,
       };
     }
     case 'additive_glow': {

@@ -73,6 +73,20 @@ export function postQueueOp(endpoint, id) {
   return postForm(endpoint, { id });
 }
 
+export function deleteJobFiles(id) {
+  return postQueueOp('/queue-delete', id);
+}
+
+export function openerScriptUrl(os) {
+  if (os === 'mac') {
+    return '/opener/macos';
+  }
+  if (os === 'linux') {
+    return '/opener/linux';
+  }
+  return '/opener/windows';
+}
+
 export function removeFinishedJobs() {
   return postForm('/queue-remove-finished');
 }

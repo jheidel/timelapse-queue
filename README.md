@@ -33,8 +33,13 @@ TIMELAPSE_DIR=/home/jeff/
 # Directory where the persistent SQLite queue database (queue.db) is stored.
 STATE_DIR=/var/lib/timelapse-queue/
 
+# Optional: client-visible folder prefix used by the Queue page's "Open" button
+# (for example, "Z:\" on Windows mapped drives or "/media/timelapses/" on Linux).
+OPEN_PATH_PREFIX=/media/timelapses/
+
 docker run \
     -p 8080:80 \
+    -e OPEN_PATH_PREFIX="${OPEN_PATH_PREFIX}" \
     --mount type=bind,source=${TIMELAPSE_DIR?},target=/mnt/fsroot \
     --mount type=bind,source=${STATE_DIR?},target=/mnt/state \
     jheidel/timelapse-queue
@@ -64,6 +69,34 @@ history and pending jobs survive container restarts or upgrades:
 - **Clearing finished jobs**: Completed jobs can be cleared in one click via
   **Remove Finished** on the Queue page (or `POST /queue-remove-finished`).
   Removing jobs from the queue does not delete any source or output files.
+- **Deleting output files**: For non-rename jobs (`done`, `failed`, or
+  `interrupted`), click **Delete** on the row to permanently delete the
+  generated `.mp4` and `.mp4.log` files (with a confirmation dialog) and remove
+  the job from the queue. Original source photos are never deleted. To remove a
+  single job from the queue while keeping its files on disk, use **Remove from
+  Queue** in the row's `⋮` menu.
+- **Reusing job settings**: Any row's `⋮` menu includes **New with Same
+  Settings** to open Configure prefilled with that job's sequence, crop, frame
+  range, and stacking/deflicker options.
+
+### Opening Finished Videos (`OPEN_PATH_PREFIX`)
+
+Set the `OPEN_PATH_PREFIX` environment variable (or `--open_path_prefix` flag)
+to the path where your client computer accesses the mounted timelapse directory:
+
+- Windows mapped drive: `-e OPEN_PATH_PREFIX='Z:\'`
+- Windows UNC share: `-e OPEN_PATH_PREFIX='\\nas\timelapses\'`
+- Mac mounted share: `-e OPEN_PATH_PREFIX='/Volumes/timelapses/'`
+- Linux mount: `-e OPEN_PATH_PREFIX='/media/timelapses/'`
+
+When configured, completed MP4 jobs on the Queue page display an **Open**
+button (plus **Copy File Path** in the `⋮` menu). Clicking **Open** for the
+first time opens a guided **Set Up Video Opener** dialog with a one-click,
+no-admin installer for Windows (`GET /opener/windows`), Mac (`GET /opener/macos`),
+or Linux (`GET /opener/linux`) that registers the `tqopen://` protocol
+(restricted to existing `.mp4` files). Once installed and allowed once in your
+browser, clicking **Open** launches finished videos directly in your default
+media player.
 
 Ensure the user running the container (e.g. `--user UID:GID`) has write
 permissions to the directory mounted at `/mnt/state`.

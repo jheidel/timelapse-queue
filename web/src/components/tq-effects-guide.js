@@ -112,9 +112,9 @@ export class TqEffectsGuide extends LitElement {
       border-radius: 28px;
       background-color: var(--md-sys-color-surface-container-lowest);
       color: var(--md-sys-color-on-surface);
-      width: min(720px, calc(100vw - 32px));
-      max-width: 720px;
-      max-height: min(780px, calc(100dvh - 48px));
+      width: min(1120px, calc(100vw - 32px));
+      max-width: 1120px;
+      max-height: min(1160px, calc(100dvh - 32px));
       box-shadow: 0 12px 36px rgba(0, 0, 0, 0.24);
       overflow: hidden;
     }
@@ -234,9 +234,15 @@ export class TqEffectsGuide extends LitElement {
     }
 
     .effect-cards {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    @media (max-width: 740px) {
+      .effect-cards {
+        grid-template-columns: 1fr;
+      }
     }
 
     .effect-card {
@@ -276,6 +282,7 @@ export class TqEffectsGuide extends LitElement {
     }
 
     .effect-best {
+      margin-top: auto;
       font-size: 12px;
       line-height: 17px;
       color: var(--md-sys-color-on-surface);
@@ -384,7 +391,7 @@ export class TqEffectsGuide extends LitElement {
         <div class="guide-body">
           <p class="guide-intro">
             Photo stacking combines multiple consecutive frames into every output frame of your MP4 timelapse.
-            All effects below output standard MP4 video — use <strong>Preview Effect</strong> in Configure to test
+            All effects below output standard MP4 video. Use <strong>Preview Effect</strong> in Configure to test
             any mode on your sequence in under a second before queueing.
           </p>
 

@@ -17,7 +17,7 @@ import { sharedStyles } from './styles/shared-styles.js';
 import './components/tq-icon.js';
 import './components/tq-collapsible.js';
 import './components/tq-effects-guide.js';
-import { fetchProfiles, fetchTimelapse, submitConvert, fetchEffectPreview, imageUrl } from './api.js';
+import { fetchProfiles, fetchTimelapse, fetchQueue, submitConvert, fetchEffectPreview, imageUrl } from './api.js';
 import { formatDuration, formatProfileName } from './format.js';
 import {
   STACKING_EFFECTS,
@@ -37,7 +37,7 @@ import {
   estimateEffectMemoryMB,
   formatEffectSummary,
 } from './effects.js';
-import { recordRecentTimelapse, saveLastJobConfig, getLastJobConfig } from './recent.js';
+import { recordRecentTimelapse, saveLastJobConfig, getLastJobConfig, getSetupPreset } from './recent.js';
 import { navigate } from './router.js';
 
 const FILENAME_RE = /^[a-zA-Z0-9-_ ]+$/;
@@ -122,7 +122,7 @@ export class Setup extends LitElement {
     this.chronoSensitivity = 2;
     this.motionGlowPalette = 0;
     this.motionGlowBackdrop = 0;
-    this.previewOpen = false;
+    this.previewOpen = true;
     this.previewCompareOriginal = false;
     this.previewFrame = -1;
     this.previewLoading = false;
@@ -168,10 +168,10 @@ export class Setup extends LitElement {
     const setupKey = `${this.path}|${this.preset || ''}`;
     if ((changed.has('path') || changed.has('preset')) && this.path && this._focusedKey !== setupKey) {
       this._focusedKey = setupKey;
-      if (this.preset === 'last') {
-        this._applyLastJobPreset();
+      if (this.preset) {
+        this._loadAndApplyPreset();
       }
-      this._focusFilename(this.preset === 'last');
+      this._focusFilename(Boolean(this.preset));
     }
     if ((changed.has('path') || changed.has('preset') || changed.has('profiles')) && this.path && this.profiles.length > 0) {
       if (this._initializedKey !== setupKey) {
@@ -186,6 +186,9 @@ export class Setup extends LitElement {
       this._syncStackSelect();
     }
     const previewDeps = [
+      'stack',
+      'renameOnly',
+      'timelapse',
       'stackMode',
       'stackWindow',
       'stackAll',
@@ -214,9 +217,12 @@ export class Setup extends LitElement {
       this.stack &&
       !this.renameOnly &&
       this.timelapse &&
+      this._cropperReady &&
       previewDeps.some((k) => changed.has(k))
     ) {
       const immediate =
+        changed.has('stack') ||
+        changed.has('renameOnly') ||
         changed.has('previewCompareOriginal') ||
         changed.has('stackMode') ||
         changed.has('deflicker') ||
@@ -233,78 +239,156 @@ export class Setup extends LitElement {
     }
   }
 
-  _applyLastJobPreset() {
-    const last = getLastJobConfig();
-    if (!last || last.Path !== this.path) {
+  async _loadAndApplyPreset() {
+    if (!this.preset) {
       return;
     }
-    this.filename = last.OutputName || '';
-    if (last.OutputProfileName) {
-      this.profileName = last.OutputProfileName;
+    if (this.preset === 'last') {
+      const last = getLastJobConfig();
+      if (last && last.Path === this.path) {
+        this._applyJobPreset(
+          last,
+          'Loaded settings from your last timelapse. Adjust any options and choose a new filename.'
+        );
+      }
+      return;
     }
-    if (last.FrameRate) {
-      this.fps = String(last.FrameRate);
-    }
-    this.renameOnly = Boolean(last.RenameOnly);
-    this.skipEnabled = Boolean(last.SkipEnabled ?? last.Skip > 1);
-    this.skip = last.Skip > 1 ? last.Skip : 2;
-    this.deflicker = Boolean(last.Deflicker);
-    this.stack = Boolean(last.Stack);
-    this.stackAll = Boolean(last.StackAll ?? (last.Stack && last.StackWindow === 0));
-    if (last.StackWindow > 0) {
-      this.stackWindow = last.StackWindow;
-    }
-    this.stackSkip = Boolean(last.StackSkip ?? last.StackSkipCount > 0);
-    if (last.StackSkipCount > 0) {
-      this.stackSkipCount = last.StackSkipCount;
-    }
-    if (last.StackMode) {
-      this.stackMode = last.StackMode;
-    }
-    if (last.EffectParams) {
-      if (Number.isFinite(last.EffectParams.falloff)) {
-        this.cometFalloff = last.EffectParams.falloff;
-      }
-      if (Number.isFinite(last.EffectParams.persistence)) {
-        this.eraserPersistence = last.EffectParams.persistence;
-      }
-      if (Number.isFinite(last.EffectParams.intensity)) {
-        this.glowIntensity = last.EffectParams.intensity;
-      }
-      if (Number.isFinite(last.EffectParams.direction)) {
-        this.slitDirection = last.EffectParams.direction;
-      }
-      if (Number.isFinite(last.EffectParams.slices)) {
-        this.slitSlices = last.EffectParams.slices;
-      }
-      if (Number.isFinite(last.EffectParams.echo_count)) {
-        this.chronoCount = last.EffectParams.echo_count;
-      }
-      if (Number.isFinite(last.EffectParams.sensitivity)) {
-        this.chronoSensitivity = last.EffectParams.sensitivity;
-      }
-      if (Number.isFinite(last.EffectParams.palette)) {
-        this.motionGlowPalette = last.EffectParams.palette;
-      }
-      if (Number.isFinite(last.EffectParams.backdrop)) {
-        this.motionGlowBackdrop = last.EffectParams.backdrop;
-      }
-    }
-    this.profileCPU = Boolean(last.ProfileCPU);
-    this.profileMem = Boolean(last.ProfileMem);
 
-    this._presetFrameRange = {
-      start: Number.isFinite(last.StartFrame) ? last.StartFrame : 0,
-      end: Number.isFinite(last.EndFrame) ? last.EndFrame : null,
+    const stored = getSetupPreset(this.preset);
+    if (stored && stored.Path === this.path) {
+      const label = stored.OutputName ? `"${stored.OutputName}"` : 'selected job';
+      this._applyJobPreset(
+        stored,
+        `Loaded settings from ${label}. Adjust any options and choose a new filename.`
+      );
+      return;
+    }
+
+    // Fallback: if preset is "job-<ID>" and sessionStorage wasn't populated (e.g. copied link / new tab),
+    // look up the job configuration directly from the live queue API.
+    const match = /^job-(\d+)$/.exec(this.preset);
+    if (!match) {
+      return;
+    }
+    const targetId = parseInt(match[1], 10);
+    const requestedKey = `${this.path}|${this.preset}`;
+    try {
+      const data = await fetchQueue();
+      if (`${this.path}|${this.preset}` !== requestedKey || !this.isConnected) {
+        return;
+      }
+      const job = (data?.Queue || []).find((j) => j.ID === targetId);
+      const cfg = job?.Config;
+      if (cfg && cfg.Path === this.path) {
+        const label = cfg.OutputName ? `"${cfg.OutputName}"` : `job #${targetId}`;
+        this._applyJobPreset(
+          cfg,
+          `Loaded settings from ${label}. Adjust any options and choose a new filename.`
+        );
+        this._focusFilename(true);
+      }
+    } catch {
+      // Ignore fallback lookup errors; user still has normal setup controls.
+    }
+  }
+
+  _applyJobPreset(cfg, toastMsg) {
+    if (!cfg || cfg.Path !== this.path) {
+      return;
+    }
+    this.filename = cfg.OutputName || '';
+    if (cfg.OutputProfileName) {
+      this.profileName = cfg.OutputProfileName;
+    }
+    if (cfg.FrameRate) {
+      this.fps = String(cfg.FrameRate);
+    }
+    this.renameOnly = Boolean(cfg.RenameOnly);
+    this.skipEnabled = Boolean(cfg.SkipEnabled ?? cfg.Skip > 1);
+    this.skip = cfg.Skip > 1 ? cfg.Skip : 2;
+    this.deflicker = Boolean(cfg.Deflicker);
+    this.stack = Boolean(cfg.Stack);
+    const mode = cfg.StackMode || 'lighten';
+    const isWindowMode = usesWindowQueue(mode);
+    this.stackMode = mode;
+    this.stackAll = Boolean(cfg.StackAll ?? (cfg.Stack && isWindowMode && cfg.StackWindow === 0));
+    if (cfg.StackWindow > 0) {
+      this.stackWindow = cfg.StackWindow;
+    }
+    this.stackSkip = Boolean(cfg.StackSkip ?? (isWindowMode && cfg.StackSkipCount > 0));
+    if (cfg.StackSkipCount > 0) {
+      this.stackSkipCount = cfg.StackSkipCount;
+    }
+    if (cfg.EffectParams) {
+      if (Number.isFinite(cfg.EffectParams.falloff)) {
+        this.cometFalloff = cfg.EffectParams.falloff;
+      }
+      if (Number.isFinite(cfg.EffectParams.persistence)) {
+        this.eraserPersistence = cfg.EffectParams.persistence;
+      }
+      if (Number.isFinite(cfg.EffectParams.intensity)) {
+        this.glowIntensity = cfg.EffectParams.intensity;
+      }
+      if (Number.isFinite(cfg.EffectParams.direction)) {
+        this.slitDirection = cfg.EffectParams.direction;
+      }
+      if (Number.isFinite(cfg.EffectParams.slices)) {
+        this.slitSlices = cfg.EffectParams.slices;
+      }
+      if (Number.isFinite(cfg.EffectParams.echo_count)) {
+        this.chronoCount = cfg.EffectParams.echo_count;
+      }
+      if (Number.isFinite(cfg.EffectParams.sensitivity)) {
+        this.chronoSensitivity = cfg.EffectParams.sensitivity;
+      }
+      if (Number.isFinite(cfg.EffectParams.palette)) {
+        this.motionGlowPalette = cfg.EffectParams.palette;
+      }
+      if (Number.isFinite(cfg.EffectParams.backdrop)) {
+        this.motionGlowBackdrop = cfg.EffectParams.backdrop;
+      }
+    }
+    this.profileCPU = Boolean(cfg.ProfileCPU);
+    this.profileMem = Boolean(cfg.ProfileMem);
+
+    const frameRange = {
+      start: Number.isFinite(cfg.StartFrame) ? cfg.StartFrame : 0,
+      end: Number.isFinite(cfg.EndFrame) ? cfg.EndFrame : null,
     };
-    if (last.Width > 0 && last.Height > 0) {
-      this._presetCrop = {
-        x: last.X || 0,
-        y: last.Y || 0,
-        width: last.Width,
-        height: last.Height,
-        rotate: last.Rotate || 0,
+    if (this.timelapse) {
+      const lastIdx = this.timelapse.Count > 0 ? this.timelapse.Count - 1 : 0;
+      const s = Math.max(0, Math.min(lastIdx, frameRange.start));
+      const e = frameRange.end !== null ? Math.max(s, Math.min(lastIdx, frameRange.end)) : lastIdx;
+      this.startFrame = s;
+      this.endFrame = e;
+      this._presetFrameRange = null;
+    } else {
+      this._presetFrameRange = frameRange;
+    }
+
+    if (cfg.Width > 0 && cfg.Height > 0) {
+      const cropData = {
+        x: cfg.X || 0,
+        y: cfg.Y || 0,
+        width: cfg.Width,
+        height: cfg.Height,
+        rotate: cfg.Rotate || 0,
       };
+      if (this._cropper && this._cropperReady) {
+        const profile = this._selectedProfile;
+        if (profile) {
+          this._cropper.setAspectRatio(profile.Width / profile.Height);
+        }
+        this._cropper.setData(cropData);
+        if (this.renameOnly) {
+          this._cropper.disable();
+        } else {
+          this._cropper.enable();
+        }
+        this._presetCrop = null;
+      } else {
+        this._presetCrop = cropData;
+      }
     }
 
     if (this.profileCPU || this.profileMem) {
@@ -316,13 +400,15 @@ export class Setup extends LitElement {
       });
     }
 
-    this.dispatchEvent(
-      new CustomEvent('toast', {
-        detail: 'Loaded settings from your last timelapse. Adjust any options and choose a new filename.',
-        bubbles: true,
-        composed: true,
-      })
-    );
+    if (toastMsg) {
+      this.dispatchEvent(
+        new CustomEvent('toast', {
+          detail: toastMsg,
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
   }
 
   async _focusFilename(selectAll = false) {
@@ -548,6 +634,17 @@ export class Setup extends LitElement {
     return this.profiles.find((p) => p.Name === this.profileName) || this.profiles[0] || null;
   }
 
+  get _previewAspectRatio() {
+    if (this.crop?.width > 0 && this.crop?.height > 0) {
+      return `${this.crop.width} / ${this.crop.height}`;
+    }
+    const profile = this._selectedProfile;
+    if (profile?.Width > 0 && profile?.Height > 0) {
+      return `${profile.Width} / ${profile.Height}`;
+    }
+    return '16 / 9';
+  }
+
   get _lastFrame() {
     return this.timelapse && this.timelapse.Count > 0 ? this.timelapse.Count - 1 : 0;
   }
@@ -754,6 +851,9 @@ export class Setup extends LitElement {
           }
           if (this.renameOnly) {
             this._cropper.disable();
+          }
+          if (this.previewOpen && this.stack && !this.renameOnly) {
+            this._scheduleEffectPreview(true);
           }
         }
       },
@@ -1255,20 +1355,20 @@ export class Setup extends LitElement {
 
       .preview-viewport {
         position: relative;
+        width: 100%;
+        max-height: 75vh;
         background-color: #16181c;
         display: flex;
         align-items: center;
         justify-content: center;
-      }
-
-      .preview-viewport.is-empty {
-        min-height: 180px;
+        overflow: hidden;
       }
 
       .preview-viewport img {
         display: block;
         width: 100%;
-        height: auto;
+        height: 100%;
+        object-fit: contain;
         transition: opacity 140ms ease;
       }
 
@@ -1795,6 +1895,9 @@ export class Setup extends LitElement {
                       @change="${(e) => {
                         this.stack = e.target.checked;
                         if (this.stack) {
+                          if (this.previewFrame < this.startFrame || this.previewFrame > this.endFrame) {
+                            this.previewFrame = this._defaultPreviewFrame();
+                          }
                           this._revealElement('#stacking-section');
                         } else {
                           this._cancelEffectPreview();
@@ -2323,7 +2426,10 @@ export class Setup extends LitElement {
                                 ${this.previewOpen
                                   ? html`
                                       <div class="preview-card">
-                                        <div class="preview-viewport ${!this.previewUrl ? 'is-empty' : ''}">
+                                        <div
+                                          class="preview-viewport ${!this.previewUrl ? 'is-empty' : ''}"
+                                          style="aspect-ratio: ${this._previewAspectRatio};"
+                                        >
                                           ${this.previewLoading
                                             ? html`<md-linear-progress class="preview-progress" indeterminate></md-linear-progress>`
                                             : ''}

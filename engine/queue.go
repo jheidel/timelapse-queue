@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"time"
 
 	"timelapse-queue/filebrowse"
@@ -46,6 +49,9 @@ type Job struct {
 	// Number of images expected in the job, updated as part of the JSON serialization.
 	ExpectedFrames int
 
+	// Client-visible system path for finished video files (populated when OPEN_PATH_PREFIX is set).
+	OutputSystemPath string `json:",omitempty"`
+
 	// Timestamps exposed in JSON for queue UI display and sorting.
 	CreatedAt   time.Time
 	StartedAt   *time.Time `json:",omitempty"`
@@ -61,7 +67,8 @@ type Job struct {
 type convertFunc func(ctx context.Context, config Config, timelapse filebrowse.ITimelapse, progress chan<- int) error
 
 type JobQueue struct {
-	Queue []*Job
+	Queue          []*Job
+	OpenPathPrefix string `json:",omitempty"`
 
 	jobIDgen int
 
@@ -77,6 +84,7 @@ type JobQueue struct {
 	addc            chan *Job
 	cancelc         chan *jobOp
 	removec         chan *jobOp
+	deletec         chan *jobOp
 	retryc          chan *jobOp
 	removeFinishedc chan chan error
 }
@@ -89,9 +97,16 @@ func NewJobQueue() *JobQueue {
 		addc:            make(chan *Job),
 		cancelc:         make(chan *jobOp),
 		removec:         make(chan *jobOp),
+		deletec:         make(chan *jobOp),
 		retryc:          make(chan *jobOp),
 		removeFinishedc: make(chan chan error),
 	}
+}
+
+// SetOpenPathPrefix configures the client-visible root path prefix (e.g. "Z:\"
+// or "/media/timelapses/") used to derive Open links for completed videos.
+func (q *JobQueue) SetOpenPathPrefix(prefix string) {
+	q.OpenPathPrefix = NormalizeOpenPrefix(prefix)
 }
 
 // NewJobQueueWithStore initializes a JobQueue backed by a persistent JobStore.
@@ -166,6 +181,93 @@ func (q *JobQueue) getJob(ID int) *Job {
 		}
 	}
 	return nil
+}
+
+func isPathWithinRoot(root, target string) bool {
+	if root == "" || target == "" {
+		return false
+	}
+	cleanRoot := filepath.Clean(root)
+	cleanTarget := filepath.Clean(target)
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	if err != nil {
+		return false
+	}
+	if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
+func jobOutputDirRel(j *Job) string {
+	if j == nil {
+		return ""
+	}
+	if j.Timelapse != nil {
+		return j.Timelapse.View().OutputPath
+	}
+	if j.ImagePath != "" {
+		d := path.Dir(filepath.ToSlash(j.ImagePath))
+		if d == "." || d == "/" {
+			return ""
+		}
+		return d
+	}
+	return ""
+}
+
+func (q *JobQueue) deleteJobFiles(ID int) error {
+	for i, j := range q.Queue {
+		if j.ID != ID {
+			continue
+		}
+		if j.Config.GetConvertOptions().RenameOnly {
+			return fmt.Errorf("cannot delete output files for rename-only job %v", ID)
+		}
+		if j.State != StateDone && j.State != StateFailed && j.State != StateInterrupted {
+			return fmt.Errorf("could not delete job %v in state %v", ID, j.State)
+		}
+
+		mp4Name := j.Config.GetFilename()
+		logName := j.Config.GetDebugFilename()
+		var mp4Path, logPath string
+		if j.Timelapse != nil {
+			mp4Path = j.Timelapse.GetOutputFullPath(mp4Name)
+			logPath = j.Timelapse.GetOutputFullPath(logName)
+		} else if q.browser != nil && j.ImagePath != "" {
+			relDir := filepath.FromSlash(jobOutputDirRel(j))
+			mp4Path = filepath.Join(q.browser.Root, relDir, mp4Name)
+			logPath = filepath.Join(q.browser.Root, relDir, logName)
+		} else {
+			return fmt.Errorf("unable to resolve output path for job %v", ID)
+		}
+
+		if !strings.HasSuffix(strings.ToLower(mp4Path), ".mp4") || !strings.HasSuffix(strings.ToLower(logPath), ".mp4.log") {
+			return fmt.Errorf("refusing to delete unexpected output paths for job %v", ID)
+		}
+		if q.browser != nil && q.browser.Root != "" {
+			if !isPathWithinRoot(q.browser.Root, mp4Path) || !isPathWithinRoot(q.browser.Root, logPath) {
+				return fmt.Errorf("refusing to delete files outside media root for job %v", ID)
+			}
+		}
+
+		if err := os.Remove(mp4Path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("delete output video %q: %w", mp4Path, err)
+		}
+		if err := os.Remove(logPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("delete log file %q: %w", logPath, err)
+		}
+		log.Infof("deleted output files for job %d: %s, %s", ID, mp4Path, logPath)
+
+		if q.store != nil {
+			if err := q.store.Delete(ID); err != nil {
+				return fmt.Errorf("delete job %v from store: %w", ID, err)
+			}
+		}
+		q.Queue = append(q.Queue[0:i], q.Queue[i+1:]...)
+		return nil
+	}
+	return fmt.Errorf("job %v not found in queue", ID)
 }
 
 func (q *JobQueue) removeJob(ID int) error {
@@ -374,6 +476,10 @@ func (q *JobQueue) toJSON() *jsonResp {
 			j.CompletedAt = &stopCopy
 		}
 		j.ExpectedFrames = j.Config.GetExpectedFrames()
+		j.OutputSystemPath = ""
+		if q.OpenPathPrefix != "" && j.State == StateDone && !j.Config.GetConvertOptions().RenameOnly {
+			j.OutputSystemPath = FormatSystemPath(q.OpenPathPrefix, jobOutputDirRel(j), j.Config.GetFilename())
+		}
 	}
 
 	r, err := json.Marshal(q)
@@ -415,6 +521,10 @@ func (q *JobQueue) Loop(ctx context.Context) {
 		case t := <-q.removec:
 			log.Infof("remove job %d", t.ID)
 			err := q.removeJob(t.ID)
+			t.Errc <- err
+		case t := <-q.deletec:
+			log.Infof("delete output files and remove job %d", t.ID)
+			err := q.deleteJobFiles(t.ID)
 			t.Errc <- err
 		case t := <-q.retryc:
 			log.Infof("retry job %d", t.ID)
@@ -494,6 +604,10 @@ func (q *JobQueue) ServeCancel(w http.ResponseWriter, r *http.Request) {
 
 func (q *JobQueue) ServeRemove(w http.ResponseWriter, r *http.Request) {
 	q.handlePostJobOp(w, r, q.removec)
+}
+
+func (q *JobQueue) ServeDelete(w http.ResponseWriter, r *http.Request) {
+	q.handlePostJobOp(w, r, q.deletec)
 }
 
 func (q *JobQueue) ServeRetry(w http.ResponseWriter, r *http.Request) {
