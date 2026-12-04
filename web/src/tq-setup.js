@@ -5,6 +5,7 @@ import '@material/web/button/outlined-button.js';
 import '@material/web/button/text-button.js';
 import '@material/web/checkbox/checkbox.js';
 import '@material/web/divider/divider.js';
+import '@material/web/iconbutton/icon-button.js';
 import '@material/web/progress/circular-progress.js';
 import '@material/web/progress/linear-progress.js';
 import '@material/web/select/outlined-select.js';
@@ -38,9 +39,13 @@ import {
   formatEffectSummary,
 } from './effects.js';
 import { recordRecentTimelapse, saveLastJobConfig, getLastJobConfig, getSetupPreset } from './recent.js';
+import {
+  FILENAME_RE,
+  buildAutoFilename,
+  stripAutoSuffixes,
+  profileSlug,
+} from './filename.js';
 import { navigate } from './router.js';
-
-const FILENAME_RE = /^[a-zA-Z0-9-_ ]+$/;
 
 export class Setup extends LitElement {
   static properties = {
@@ -54,6 +59,10 @@ export class Setup extends LitElement {
     loading: { type: Boolean },
     submitting: { type: Boolean },
     filename: { type: String },
+    filenameManual: { type: Boolean },
+    _filenameCleared: { type: Boolean },
+    presetBaseName: { type: String },
+    queuedJobOutputs: { type: Array },
     fps: { type: String },
     startFrame: { type: Number },
     endFrame: { type: Number },
@@ -101,6 +110,10 @@ export class Setup extends LitElement {
     this.loading = false;
     this.submitting = false;
     this.filename = '';
+    this.filenameManual = false;
+    this._filenameCleared = false;
+    this.presetBaseName = '';
+    this.queuedJobOutputs = [];
     this.fps = '60';
     this.startFrame = 0;
     this.endFrame = 0;
@@ -141,6 +154,7 @@ export class Setup extends LitElement {
     this._focusedKey = null;
     this._presetCrop = null;
     this._presetFrameRange = null;
+    this._selectOnNextMouseUp = false;
     this._frameDebounce = null;
     this._previewDebounce = null;
     this._previewAbort = null;
@@ -168,10 +182,21 @@ export class Setup extends LitElement {
     const setupKey = `${this.path}|${this.preset || ''}`;
     if ((changed.has('path') || changed.has('preset')) && this.path && this._focusedKey !== setupKey) {
       this._focusedKey = setupKey;
+      this.filename = '';
+      this.filenameManual = false;
+      this._filenameCleared = false;
+      this.presetBaseName = '';
       if (this.preset) {
         this._loadAndApplyPreset();
       }
-      this._focusFilename(Boolean(this.preset));
+      this._focusFilename(true);
+    }
+    if (
+      !this.filenameManual &&
+      !this._filenameCleared &&
+      (changed.has('timelapse') || changed.has('queuedJobOutputs') || changed.has('presetBaseName'))
+    ) {
+      this._reselectAutoFilenameIfFocused();
     }
     if ((changed.has('path') || changed.has('preset') || changed.has('profiles')) && this.path && this.profiles.length > 0) {
       if (this._initializedKey !== setupKey) {
@@ -248,7 +273,7 @@ export class Setup extends LitElement {
       if (last && last.Path === this.path) {
         this._applyJobPreset(
           last,
-          'Loaded settings from your last timelapse. Adjust any options and choose a new filename.'
+          'Loaded settings from your last timelapse. Filename updates automatically or type a custom name.'
         );
       }
       return;
@@ -259,7 +284,7 @@ export class Setup extends LitElement {
       const label = stored.OutputName ? `"${stored.OutputName}"` : 'selected job';
       this._applyJobPreset(
         stored,
-        `Loaded settings from ${label}. Adjust any options and choose a new filename.`
+        `Loaded settings from ${label}. Filename updates automatically or type a custom name.`
       );
       return;
     }
@@ -283,7 +308,7 @@ export class Setup extends LitElement {
         const label = cfg.OutputName ? `"${cfg.OutputName}"` : `job #${targetId}`;
         this._applyJobPreset(
           cfg,
-          `Loaded settings from ${label}. Adjust any options and choose a new filename.`
+          `Loaded settings from ${label}. Filename updates automatically or type a custom name.`
         );
         this._focusFilename(true);
       }
@@ -296,7 +321,14 @@ export class Setup extends LitElement {
     if (!cfg || cfg.Path !== this.path) {
       return;
     }
-    this.filename = cfg.OutputName || '';
+    const knownProfileSlugs = this.profiles.map((p) => profileSlug(p.Name)).filter(Boolean);
+    this.presetBaseName = stripAutoSuffixes(cfg.OutputName || '', {
+      knownProfileSlugs,
+      renameOnly: Boolean(cfg.RenameOnly),
+    });
+    this.filename = '';
+    this.filenameManual = false;
+    this._filenameCleared = false;
     if (cfg.OutputProfileName) {
       this.profileName = cfg.OutputProfileName;
     }
@@ -426,6 +458,79 @@ export class Setup extends LitElement {
         field.focus();
       }
     }
+  }
+
+  async _reselectAutoFilenameIfFocused() {
+    await this.updateComplete;
+    const field = this.renderRoot.querySelector('#output-filename');
+    if (!field || this.renderRoot.activeElement !== field) {
+      return;
+    }
+    await field.updateComplete;
+    const input = field.renderRoot?.querySelector('input');
+    if (input && input.value) {
+      input.select();
+    }
+  }
+
+  _onFilenameFocus(e) {
+    if (this.filenameManual || this._filenameCleared) {
+      return;
+    }
+    const field = e.currentTarget;
+    this._selectOnNextMouseUp = true;
+    requestAnimationFrame(() => {
+      const input = field?.renderRoot?.querySelector('input');
+      if (input && input.value && !this.filenameManual && !this._filenameCleared) {
+        input.select();
+      }
+    });
+  }
+
+  _onFilenameMouseUp(e) {
+    if (!this._selectOnNextMouseUp) {
+      return;
+    }
+    this._selectOnNextMouseUp = false;
+    if (this.filenameManual || this._filenameCleared) {
+      return;
+    }
+    const field = e.currentTarget;
+    const input = field?.renderRoot?.querySelector('input');
+    if (input && input.value) {
+      e.preventDefault();
+      input.select();
+    }
+  }
+
+  _onFilenameInput(e) {
+    const val = e.target.value;
+    this._selectOnNextMouseUp = false;
+    if (val === '') {
+      this.filename = '';
+      this.filenameManual = false;
+      this._filenameCleared = true;
+      return;
+    }
+    this._filenameCleared = false;
+    this.filename = val;
+    this.filenameManual = true;
+  }
+
+  _onFilenameBlur() {
+    this._selectOnNextMouseUp = false;
+    if (this._filenameCleared || (this.filenameManual && !this.filename.trim())) {
+      this._filenameCleared = false;
+      this.filenameManual = false;
+      this.filename = '';
+    }
+  }
+
+  _resetToAutoFilename() {
+    this.filenameManual = false;
+    this._filenameCleared = false;
+    this.filename = '';
+    this._focusFilename(true);
   }
 
   async _syncProfileSelect() {
@@ -649,8 +754,43 @@ export class Setup extends LitElement {
     return this.timelapse && this.timelapse.Count > 0 ? this.timelapse.Count - 1 : 0;
   }
 
+  get _autoFilename() {
+    const outDir = String(this.timelapse?.OutputPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const queuedNames = (this.queuedJobOutputs || [])
+      .filter((entry) => entry.outputDir === outDir && Boolean(entry.renameOnly) === Boolean(this.renameOnly))
+      .map((entry) => entry.name);
+
+    return buildAutoFilename({
+      basePrefix: this.presetBaseName,
+      outputPath: this.timelapse?.OutputPath || '',
+      fallbackPath: this.path,
+      renameOnly: this.renameOnly,
+      skipEnabled: this.skipEnabled,
+      skip: this.skip,
+      stack: this.stack,
+      stackMode: this.stackMode,
+      deflicker: this.deflicker,
+      profileName: this.profileName,
+      defaultProfileName: this.profiles[0]?.Name || '',
+      fps: this.fps,
+      existingFiles: this.timelapse?.ExistingFiles || [],
+      queuedNames,
+    });
+  }
+
+  get _effectiveFilename() {
+    if (this.filenameManual) {
+      return this.filename.trim();
+    }
+    return this._autoFilename;
+  }
+
   get _filenameInvalid() {
-    return Boolean(this.filename) && !FILENAME_RE.test(this.filename);
+    if (!this.filenameManual) {
+      return false;
+    }
+    const trimmed = this.filename.trim();
+    return Boolean(trimmed) && !FILENAME_RE.test(trimmed);
   }
 
   get _effectiveSourceFrames() {
@@ -754,11 +894,29 @@ export class Setup extends LitElement {
     this._destroyCropper();
 
     try {
-      const tl = await fetchTimelapse(requestedPath);
+      const [tl, queueData] = await Promise.all([
+        fetchTimelapse(requestedPath),
+        fetchQueue().catch(() => null),
+      ]);
       if (this.path !== requestedPath) {
         return;
       }
       this.timelapse = tl;
+      this.queuedJobOutputs = (queueData?.Queue || [])
+        .map((j) => {
+          const rawDir = j?.Timelapse?.ParentPath || '';
+          const fallbackDir = (j?.ImagePath || '').replace(/\\/g, '/');
+          const slash = fallbackDir.lastIndexOf('/');
+          const dir = (rawDir || (slash >= 0 ? fallbackDir.slice(0, slash) : ''))
+            .replace(/\\/g, '/')
+            .replace(/^\/+|\/+$/g, '');
+          return {
+            outputDir: dir,
+            name: j?.Config?.OutputName || '',
+            renameOnly: Boolean(j?.Config?.RenameOnly),
+          };
+        })
+        .filter((entry) => entry.name);
       const lastIdx = tl && tl.Count > 0 ? tl.Count - 1 : 0;
       if (this._presetFrameRange) {
         const s = Math.max(0, Math.min(lastIdx, this._presetFrameRange.start));
@@ -953,7 +1111,7 @@ export class Setup extends LitElement {
       Width: this.crop.width || 0,
       Height: this.crop.height || 0,
       Rotate: this.crop.rotate || 0,
-      OutputName: this.filename || '',
+      OutputName: this._effectiveFilename,
       FrameRate: parseInt(this.fps, 10) || 60,
       StartFrame: this.startFrame,
       EndFrame: this.endFrame,
@@ -1103,6 +1261,43 @@ export class Setup extends LitElement {
 
       .filename-field {
         width: 100%;
+      }
+
+      .filename-field.is-auto {
+        --md-outlined-text-field-input-text-color: var(--md-sys-color-on-surface-variant);
+      }
+
+      .auto-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 24px;
+        padding: 0 10px;
+        margin-inline-end: 8px;
+        border-radius: 9999px;
+        background-color: var(--md-sys-color-secondary-container);
+        color: var(--md-sys-color-on-secondary-container);
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.3px;
+        line-height: 1;
+        pointer-events: none;
+        user-select: none;
+      }
+
+      .summary-auto-tag {
+        display: inline-flex;
+        align-items: center;
+        margin-left: 6px;
+        padding: 1px 7px;
+        border-radius: 9999px;
+        background-color: var(--md-sys-color-secondary-container);
+        color: var(--md-sys-color-on-secondary-container);
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.3px;
+        text-transform: uppercase;
+        vertical-align: middle;
       }
 
       md-outlined-select {
@@ -1594,11 +1789,18 @@ export class Setup extends LitElement {
 
     const profile = this._selectedProfile;
     const maxStackSkip = Math.max(1, Math.min(this.stackWindow || 1, this._maxStackWindow));
-    const outputFileDisplay = this.filename
-      ? `${this.filename}${this.renameOnly ? '000000.jpg' : '.mp4'}`
+    const autoFilename = this._autoFilename;
+    const effectiveFilename = this._effectiveFilename;
+    const displayFilename = this.filenameManual
+      ? this.filename
+      : this._filenameCleared
+        ? ''
+        : autoFilename;
+    const outputFileDisplay = effectiveFilename
+      ? `${effectiveFilename}${this.renameOnly ? '000000.jpg' : '.mp4'}`
       : '';
     const fullOutputPath =
-      this.filename && this.timelapse
+      effectiveFilename && this.timelapse
         ? `${this.timelapse.OutputPath}${outputFileDisplay}`
         : '';
 
@@ -1621,15 +1823,44 @@ export class Setup extends LitElement {
 
             <md-outlined-text-field
               id="output-filename"
-              class="filename-field"
-              label="Output Filename"
-              .value="${this.filename}"
+              class="filename-field ${!this.filenameManual ? 'is-auto' : ''}"
+              label="Output Filename (optional)"
+              .value="${displayFilename}"
+              placeholder="${autoFilename}"
               suffix-text="${this.renameOnly ? '000000.jpg' : '.mp4'}"
-              supporting-text="Letters, numbers, spaces, hyphens, and underscores."
+              supporting-text="${!this.filenameManual
+                ? 'Automatic filename (updates with your settings). Type to override.'
+                : 'Custom filename. Clear or click reset to use automatic naming.'}"
               ?error="${this._filenameInvalid}"
-              error-text="Not a valid filename"
-              @input="${(e) => { this.filename = e.target.value; }}"
-            ></md-outlined-text-field>
+              error-text="Use letters, numbers, spaces, hyphens, underscores, or parentheses."
+              @focus="${this._onFilenameFocus}"
+              @mouseup="${this._onFilenameMouseUp}"
+              @input="${this._onFilenameInput}"
+              @blur="${this._onFilenameBlur}"
+            >
+              ${!this.filenameManual
+                ? html`
+                    <span
+                      slot="trailing-icon"
+                      class="auto-badge"
+                      title="Generated automatically from folder and settings"
+                    >
+                      Auto
+                    </span>
+                  `
+                : html`
+                    <md-icon-button
+                      slot="trailing-icon"
+                      id="reset-filename-button"
+                      type="button"
+                      aria-label="Reset to automatic filename"
+                      title="Reset to automatic filename"
+                      @click="${this._resetToAutoFilename}"
+                    >
+                      <tq-icon name="refresh"></tq-icon>
+                    </md-icon-button>
+                  `}
+            </md-outlined-text-field>
 
             ${!this.renameOnly
               ? html`
@@ -2550,7 +2781,9 @@ export class Setup extends LitElement {
             <md-divider></md-divider>
 
             <div class="summary-row">
-              <span class="summary-row-label">Output File</span>
+              <span class="summary-row-label">
+                Output File${!this.filenameManual ? html`<span class="summary-auto-tag">Auto</span>` : ''}
+              </span>
               ${outputFileDisplay
                 ? html`
                     <span class="summary-row-value">${outputFileDisplay}</span>
@@ -2655,7 +2888,7 @@ export class Setup extends LitElement {
           <div class="sidebar-actions">
             <md-filled-button
               id="add-button"
-              ?disabled="${this.submitting || this._filenameInvalid || this._stackWindowInvalid || this._effectMemoryExceeded}"
+              ?disabled="${this.submitting || !effectiveFilename || this._filenameInvalid || this._stackWindowInvalid || this._effectMemoryExceeded}"
               @click="${this._onSubmit}"
             >
               <tq-icon slot="icon" name="playlist_add"></tq-icon>

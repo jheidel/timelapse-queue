@@ -6,6 +6,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/pixiv/go-libjpeg/jpeg"
@@ -27,6 +28,28 @@ type TimelapseView struct {
 	OutputPath     string
 	Count          int
 	DurationString string
+	ExistingFiles  []string `json:"ExistingFiles,omitempty"`
+}
+
+// existingOutputFiles lists existing output filenames (mp4 videos and rename
+// sequence outputs) in dir so the UI can avoid filename collisions.
+func existingOutputFiles(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		lower := strings.ToLower(name)
+		if strings.HasSuffix(lower, ".mp4") || strings.HasSuffix(lower, "000000.jpg") {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // Timelapse represents a sequence of images on disk.
@@ -71,6 +94,7 @@ func (t *Timelapse) View() *TimelapseView {
 		OutputPath:     t.ParentPath,
 		Count:          t.ImageCount(),
 		DurationString: toDuration(t),
+		ExistingFiles:  existingOutputFiles(t.GetOutputFullPath("")),
 	}
 }
 

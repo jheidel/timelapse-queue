@@ -35,6 +35,7 @@ func (t *MultipartTimelapse) View() *TimelapseView {
 		OutputPath:     t.Parts[0].ParentPath,
 		Count:          t.ImageCount(),
 		DurationString: toDuration(t),
+		ExistingFiles:  existingOutputFiles(t.GetOutputFullPath("")),
 	}
 }
 
