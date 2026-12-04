@@ -32,7 +32,7 @@ func ConvertRename(ctx context.Context, logger *log.Logger, config Config, timel
 	total := timelapse.ImageCount()
 
 	i := 0
-	for src := range filebrowse.ImagePaths(timelapse, start, end, skip) {
+	for src := range filebrowse.ImagePaths(ctx, timelapse, start, end, skip) {
 		ext := filepath.Ext(src)
 		dst := timelapse.GetOutputFullPath(fmt.Sprintf("%s%06d%s", config.GetFilename(), i, ext))
 

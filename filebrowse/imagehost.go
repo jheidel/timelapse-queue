@@ -44,6 +44,7 @@ func (h *ImageHost) writeImage(rel string, idx string, thumb bool, w http.Respon
 	if err != nil {
 		return err
 	}
+	defer imf.Close()
 
 	if !thumb {
 		_, err := io.Copy(w, imf)

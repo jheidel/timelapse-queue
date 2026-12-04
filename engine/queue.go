@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -171,9 +172,10 @@ func (q *JobQueue) markJobDone(err error) {
 
 	log.Infof("job completed")
 
-	// Ensure we run a GC cycle before running the next job.
-	// There are probably heap fragmentation issues that are causing more problems...
+	// Ensure we run a GC cycle and release idle heap pages back to the OS
+	// before running the next job.
 	runtime.GC()
+	debug.FreeOSMemory()
 	log.Infof("gc complete")
 }
 

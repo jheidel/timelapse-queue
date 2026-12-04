@@ -20,6 +20,7 @@ func (h *LogHost) writeLog(path, name string, w http.ResponseWriter) error {
 	if err != nil {
 		return err
 	}
+	defer txt.Close()
 
 	w.Header().Set("Content-Type", "text/plain; charset=UTF-8")
 	_, err = io.Copy(w, txt)

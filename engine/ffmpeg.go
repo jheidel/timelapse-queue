@@ -117,22 +117,20 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 	skip := config.GetSkip()
 	imagec, imerrc := filebrowse.Images(ctx, timelapse, start, end, skip)
 
+	transform := process.Transform{
+		Crop: &process.Crop{
+			Region: config.GetRegion(),
+		},
+		Resize: &process.Resizer{
+			Size: image.Point{X: outp.Width, Y: outp.Height},
+		},
+	}
 	if deg := config.GetRotate(); deg != 0 {
-		rotate := process.Rotate{
+		transform.Rotate = &process.Rotate{
 			Degrees: deg,
 		}
-		imagec, imerrc = rotate.Process(ctx, imagec, imerrc)
 	}
-
-	cropper := process.Crop{
-		Region: config.GetRegion(),
-	}
-	imagec, imerrc = cropper.Process(ctx, imagec, imerrc)
-
-	resizer := process.Resizer{
-		Size: image.Point{X: outp.Width, Y: outp.Height},
-	}
-	imagec, imerrc = resizer.Process(ctx, imagec, imerrc)
+	imagec, imerrc = transform.Process(ctx, imagec, imerrc)
 
 	if opts.Stack {
 		stacker := process.Stacker{
@@ -154,8 +152,9 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 	sampleDeadline := time.NewTimer(frameDeadline)
 	select {
 	case sample = <-imagec:
-		break
+		sampleDeadline.Stop()
 	case err := <-imerrc:
+		sampleDeadline.Stop()
 		dualErrorf("Failed to fetch a sample image: %v", err)
 		return err
 	case <-sampleDeadline.C:
@@ -176,6 +175,7 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 	// Monitor for cases where FFmpeg becomes non-responsive (stops sending
 	// status updates). If so, abort ffmpeg to allow the queue to progress.
 	watchdog := time.NewTimer(watchdogDuration)
+	defer watchdog.Stop()
 	go func() {
 		select {
 		case <-watchdog.C:
@@ -185,6 +185,16 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 		}
 	}()
 
+	// Cap x264 threads using container-aware GOMAXPROCS so high-core hosts
+	// don't spawn unbounded threads (and memory) ignoring container CPU quotas.
+	threads := runtime.GOMAXPROCS(0)
+	if threads > 8 {
+		threads = 8
+	}
+	if threads < 1 {
+		threads = 1
+	}
+
 	args := []string{
 		"-framerate", fmt.Sprintf("%d", config.GetFPS()),
 		"-f", "rawvideo",
@@ -193,13 +203,15 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 		"-i", "-", // Read from stdin.
 
 		"-c:v", "libx264",
-		"-preset", "slow",
+		"-preset", "medium",
 		"-crf", "16",
+		"-threads", strconv.Itoa(threads),
 	}
 	args = append(args, outp.FFmpegArgs...)
 	args = append(args, []string{
-		"-x264opts", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
-		"-s", fmt.Sprintf("%dx%d", sample.Rect.Dx(), sample.Rect.Dy()),
+		// Use sliced threading and bounded lookahead to avoid holding dozens
+		// of simultaneous full-resolution frames in libx264 (critical at 4K/12MP).
+		"-x264opts", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off:sliced-threads=1:rc-lookahead=15",
 
 		// Prefix output with logging level.
 		"-loglevel", "level+info",
@@ -298,6 +310,12 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 				cancelf()
 				return
 			case img, ok := <-imagec:
+				if !deadline.Stop() {
+					select {
+					case <-deadline.C:
+					default:
+					}
+				}
 				if !ok {
 					// Done with image sequence.
 					return

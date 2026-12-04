@@ -12,6 +12,13 @@ type Resizer struct {
 	Size image.Point
 }
 
+func (r *Resizer) Apply(in *image.RGBA) (*image.RGBA, error) {
+	if in.Bounds().Size() == r.Size {
+		return in, nil
+	}
+	return r.resize(in)
+}
+
 func (r *Resizer) resize(in *image.RGBA) (*image.RGBA, error) {
 	// TODO check performance?
 	small := resize.Resize(uint(r.Size.X), uint(r.Size.Y), in, resize.Bicubic)

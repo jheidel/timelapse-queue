@@ -10,6 +10,13 @@ type Crop struct {
 	Region image.Rectangle
 }
 
+func (c *Crop) Apply(in *image.RGBA) (*image.RGBA, error) {
+	if in.Bounds() == c.Region {
+		return in, nil
+	}
+	return c.crop(in)
+}
+
 func (c *Crop) crop(in *image.RGBA) (*image.RGBA, error) {
 	img := in.SubImage(c.Region)
 	out, ok := img.(*image.RGBA)

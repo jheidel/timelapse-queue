@@ -2,138 +2,246 @@ package process
 
 import (
 	"image"
-	"sort"
 )
 
-// Caches past image merges in order to significantly speed up overlap merging.
-// Assumes all image merge operations are commutative.
+// WindowQueue maintains a sliding window of packed RGB24 frames and computes
+// associative/commutative blends (Lighten / Darken) in O(1) amortized blends
+// per frame using a two-stack queue.
+//
+// Compared to caching arbitrary subsets of full RGBA images, this:
+//   - Stores RGB24 (3 bytes/px instead of 4, saving 25% memory).
+//   - Bounds live frames to at most K+1 (plus 1 recycled buffer) instead of 2W-1.
+//   - Computes suffix blends in-place during back->front transfers (zero extra
+//     allocations on window rollover).
+type WindowQueue struct {
+	w, h    int
+	pixSize int
+	op      bytesMerger
 
-type BufferItem struct {
-	// The input frames that are combined to make this frame, ordered.
-	Frames []int
-	Result *image.RGBA
+	// front holds suffix aggregates in reverse order so front[len(front)-1] is
+	// the oldest frame and holds the blend of all frames currently in front.
+	front []rgbFrame
+
+	// back holds raw frames in arrival order (back[0] is oldest in back).
+	back []rgbFrame
+
+	// backAgg caches the blend of all frames in back whenever len(back) >= 2.
+	backAgg []byte
+
+	// free holds at most 1 recycled RGB24 buffer to avoid repeated large allocations.
+	free [][]byte
 }
 
-type Buffer struct {
-	items []*BufferItem
+type rgbFrame struct {
+	frame int
+	pix   []byte
 }
 
-func (b *Buffer) Add(frame int, img *image.RGBA) {
-	b.items = append(b.items, &BufferItem{
-		Frames: []int{frame},
-		Result: img,
-	})
+func newWindowQueue(w, h int, op bytesMerger) *WindowQueue {
+	return &WindowQueue{
+		w:       w,
+		h:       h,
+		pixSize: w * h * 3,
+		op:      op,
+	}
 }
 
-// Remove drops all buffered items at or before the given frame.
-func (b *Buffer) RemoveOld(frame int) {
-	items := []*BufferItem{}
-	for _, item := range b.items {
-		if item.Frames[0] <= frame {
-			continue
+func (q *WindowQueue) Len() int {
+	return len(q.front) + len(q.back)
+}
+
+// AllocatedBuffers returns the number of RGB24 pixel buffers currently held by
+// the queue (front + back + backAgg + free). Useful for testing memory bounds.
+func (q *WindowQueue) AllocatedBuffers() int {
+	n := len(q.front) + len(q.back) + len(q.free)
+	if q.backAgg != nil {
+		n++
+	}
+	return n
+}
+
+func (q *WindowQueue) alloc() []byte {
+	if n := len(q.free); n > 0 {
+		pix := q.free[n-1]
+		q.free[n-1] = nil
+		q.free = q.free[:n-1]
+		return pix
+	}
+	return make([]byte, q.pixSize)
+}
+
+func (q *WindowQueue) release(pix []byte, recycle bool) {
+	if recycle && len(q.free) < 1 {
+		q.free = append(q.free, pix)
+	}
+}
+
+// OldestFrame returns the frame index of the oldest retained frame in the queue.
+func (q *WindowQueue) OldestFrame() (int, bool) {
+	if len(q.front) > 0 {
+		return q.front[len(q.front)-1].frame, true
+	}
+	if len(q.back) > 0 {
+		return q.back[0].frame, true
+	}
+	return 0, false
+}
+
+// PushRGBA packs img into an RGB24 buffer and appends it to the window.
+func (q *WindowQueue) PushRGBA(frame int, img *image.RGBA) {
+	pix := q.alloc()
+	packRGB(pix, img)
+	q.pushRGB(frame, pix)
+}
+
+func (q *WindowQueue) pushRGB(frame int, pix []byte) {
+	q.back = append(q.back, rgbFrame{frame: frame, pix: pix})
+	switch len(q.back) {
+	case 1:
+		// back[0].pix itself is the aggregate of back.
+	case 2:
+		if q.backAgg == nil {
+			q.backAgg = make([]byte, q.pixSize)
 		}
-		items = append(items, item)
+		q.op.blendRGB(q.backAgg, q.back[0].pix, q.back[1].pix)
+	default:
+		q.op.blendInPlace(q.backAgg, pix)
 	}
-	b.items = items
 }
 
-// Whether a is a subset of b. Both lists must be sorted.
-// https://stackoverflow.com/questions/18879109/subset-check-with-slices-in-go
-func subset(a, b []int) bool {
-	for len(a) > 0 {
-		switch {
-		case len(b) == 0:
-			return false
-		case a[0] == b[0]:
-			a = a[1:]
-			b = b[1:]
-		case a[0] < b[0]:
-			return false
-		case a[0] > b[0]:
-			b = b[1:]
+func (q *WindowQueue) transferBackToFront() {
+	for i := len(q.back) - 1; i >= 0; i-- {
+		cur := q.back[i]
+		q.back[i] = rgbFrame{}
+		if len(q.front) > 0 {
+			// Overwrite cur.pix in-place with blend(cur, prevSuffix).
+			q.op.blendInPlace(cur.pix, q.front[len(q.front)-1].pix)
 		}
+		q.front = append(q.front, cur)
 	}
-	return true
+	q.back = q.back[:0]
 }
 
-// Removes elements a from b. Assumes both lists are sorted.
-func remove(a, b []int) []int {
-	result := []int{}
-	for _, v := range b {
-		if len(a) > 0 && v == a[0] {
-			a = a[1:]
-		} else {
-			result = append(result, v)
-		}
-	}
-	return result
+// Pop evicts the oldest frame from the queue and recycles its buffer for reuse.
+func (q *WindowQueue) Pop() {
+	q.pop(true)
 }
 
-// Gets the buffer item which covers the largest subset of the needed frames.
-func (b *Buffer) getLargestSubset(frames []int) *BufferItem {
-	possible := []*BufferItem{}
-	for _, item := range b.items {
-		if subset(item.Frames, frames) {
-			possible = append(possible, item)
-		}
+// PopDiscard evicts the oldest frame and releases its memory for GC (used when
+// draining the window at the end of a sequence).
+func (q *WindowQueue) PopDiscard() {
+	for i := range q.free {
+		q.free[i] = nil
 	}
-
-	max := 0
-	var largest *BufferItem
-	for _, p := range possible {
-		if len(p.Frames) > max {
-			max = len(p.Frames)
-			largest = p
-		}
+	q.free = q.free[:0]
+	q.pop(false)
+	if len(q.back) == 0 {
+		q.backAgg = nil
 	}
-
-	if largest == nil {
-		panic("no matching item")
-	}
-	return largest
 }
 
-// Gets the minimal set of buffered historical frames to build this frame range.
-func (b *Buffer) getSpanning(frames []int) []*BufferItem {
-	needed := frames
-	result := []*BufferItem{}
-	for len(needed) > 0 {
-		item := b.getLargestSubset(needed)
-		result = append(result, item)
-		needed = remove(item.Frames, needed)
+func (q *WindowQueue) pop(recycle bool) {
+	if len(q.front) == 0 {
+		if len(q.back) == 0 {
+			return
+		}
+		q.transferBackToFront()
 	}
-
-	// Ensure components are in ascending frame order.
-	sort.Slice(result, func(i, j int) bool {
-		return result[i].Frames[0] < result[j].Frames[0]
-	})
-	return result
+	n := len(q.front) - 1
+	top := q.front[n]
+	q.front[n] = rgbFrame{}
+	q.front = q.front[:n]
+	q.release(top.pix, recycle)
 }
 
-func (b *Buffer) Generate(frames []int, merger Merger) *image.RGBA {
-	spans := b.getSpanning(frames)
+func (q *WindowQueue) backAggregate() []byte {
+	switch len(q.back) {
+	case 0:
+		return nil
+	case 1:
+		return q.back[0].pix
+	default:
+		return q.backAgg
+	}
+}
 
-	var item *BufferItem
+// EmitRGBA produces a tight RGBA image containing the blend of all frames
+// currently in the queue plus an optional ephemeral extra frame.
+func (q *WindowQueue) EmitRGBA(extra *image.RGBA) *image.RGBA {
+	out := image.NewRGBA(image.Rect(0, 0, q.w, q.h))
+	if q.pixSize == 0 {
+		return out
+	}
 
-	// Iterate backwards, joining together and adding to cache.
-	for len(spans) > 0 {
-		tail := spans[len(spans)-1]
-		spans = spans[:len(spans)-1]
+	var frontPix []byte
+	if len(q.front) > 0 {
+		frontPix = q.front[len(q.front)-1].pix
+	}
+	backPix := q.backAggregate()
 
-		if item == nil {
-			item = tail
-		} else {
-			new := &BufferItem{
-				Frames: append(tail.Frames, item.Frames...),
-				Result: merger.Blend(item.Result, tail.Result),
-			}
-			b.items = append(b.items, new)
-			item = new
+	switch {
+	case frontPix != nil && backPix != nil:
+		q.op.blendRGBToRGBA(out.Pix, frontPix, backPix)
+		if extra != nil {
+			q.op.blendRGBAIntoRGBA(out, extra)
+		}
+	case frontPix != nil:
+		unpackRGBIntoRGBA(out.Pix, frontPix)
+		if extra != nil {
+			q.op.blendRGBAIntoRGBA(out, extra)
+		}
+	case backPix != nil:
+		unpackRGBIntoRGBA(out.Pix, backPix)
+		if extra != nil {
+			q.op.blendRGBAIntoRGBA(out, extra)
+		}
+	case extra != nil:
+		copyRGBAToTight(out, extra)
+	}
+	return out
+}
+
+func packRGB(dst []byte, img *image.RGBA) {
+	w := img.Rect.Dx()
+	h := img.Rect.Dy()
+	if w == 0 || h == 0 {
+		return
+	}
+	_ = dst[w*h*3-1]
+	di := 0
+	for y := 0; y < h; y++ {
+		row := img.Pix[y*img.Stride : y*img.Stride+w*4]
+		for si := 0; si < len(row); si += 4 {
+			dst[di] = row[si]
+			dst[di+1] = row[si+1]
+			dst[di+2] = row[si+2]
+			di += 3
 		}
 	}
+}
 
-	if item == nil {
-		panic("could not build frame")
+func unpackRGBIntoRGBA(dst, src []byte) {
+	if len(src) == 0 {
+		return
 	}
-	return item.Result
+	_ = src[len(src)-1]
+	_ = dst[(len(src)/3)*4-1]
+	di := 0
+	for si := 0; si < len(src); si += 3 {
+		dst[di] = src[si]
+		dst[di+1] = src[si+1]
+		dst[di+2] = src[si+2]
+		dst[di+3] = 255
+		di += 4
+	}
+}
+
+func copyRGBAToTight(dst, src *image.RGBA) {
+	w := src.Rect.Dx()
+	h := src.Rect.Dy()
+	for y := 0; y < h; y++ {
+		srow := src.Pix[y*src.Stride : y*src.Stride+w*4]
+		drow := dst.Pix[y*dst.Stride : y*dst.Stride+w*4]
+		copy(drow, srow)
+	}
 }

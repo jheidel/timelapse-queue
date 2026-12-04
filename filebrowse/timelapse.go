@@ -112,7 +112,7 @@ func getImage(path string) (*image.RGBA, error) {
 // ImagePaths produces a stream of paths for this timelapse.
 // Paths are absolute.
 // Optionally supply non-zero start & end for bounded timelapse.
-func ImagePaths(t ITimelapse, start, end, skip int) <-chan string {
+func ImagePaths(ctx context.Context, t ITimelapse, start, end, skip int) <-chan string {
 	pathc := make(chan string)
 	go func() {
 		defer close(pathc)
@@ -120,7 +120,11 @@ func ImagePaths(t ITimelapse, start, end, skip int) <-chan string {
 			end = t.ImageCount() - 1
 		}
 		for i := start; i <= end; i += skip {
-			pathc <- t.GetPathForIndex(i)
+			select {
+			case <-ctx.Done():
+				return
+			case pathc <- t.GetPathForIndex(i):
+			}
 		}
 	}()
 	return pathc
@@ -134,7 +138,7 @@ func Images(ctx context.Context, t ITimelapse, start, end, skip int) (<-chan *im
 	go func() {
 		defer close(imagec)
 		defer close(errc)
-		for path := range ImagePaths(t, start, end, skip) {
+		for path := range ImagePaths(ctx, t, start, end, skip) {
 			img, err := getImage(path)
 			if err != nil {
 				errc <- err
