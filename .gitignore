@@ -5,7 +5,6 @@ timelapse-queue.exe
 
 # Desktop Electron build outputs and dependencies
 desktop/node_modules
-desktop/package-lock.json
 desktop/dist
 desktop/bin
 

@@ -66,7 +66,7 @@ jobs:
         working-directory: web
         run: |
           command -v yarn >/dev/null 2>&1 || npm install -g yarn
-          yarn install --frozen-lockfile || yarn install
+          yarn install --frozen-lockfile
           yarn build
 
       - name: Build statically-linked Go backend (musl + libjpeg.a)
@@ -91,7 +91,7 @@ jobs:
       - name: Package Electron app (AppImage + deb)
         working-directory: desktop
         run: |
-          npm install
+          npm ci
           npm version "${{ needs.prepare.outputs.version }}" --no-git-tag-version --allow-same-version
           npm run dist:linux
 
@@ -126,7 +126,7 @@ jobs:
         working-directory: web
         run: |
           command -v yarn >/dev/null 2>&1 || npm install -g yarn
-          yarn install --frozen-lockfile || yarn install
+          yarn install --frozen-lockfile
           yarn build
 
       - name: Build statically-linked Go backend (libjpeg.a)
@@ -153,7 +153,7 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          npm install
+          npm ci
           npm version "${{ needs.prepare.outputs.version }}" --no-git-tag-version --allow-same-version
           npm run dist:mac
 
@@ -196,7 +196,7 @@ jobs:
         shell: bash
         run: |
           command -v yarn >/dev/null 2>&1 || npm install -g yarn
-          yarn install --frozen-lockfile || yarn install
+          yarn install --frozen-lockfile
           yarn build
 
       - name: Build statically-linked Go backend (libjpeg.a)
@@ -228,7 +228,7 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          npm install
+          npm ci
           npm version "${{ needs.prepare.outputs.version }}" --no-git-tag-version --allow-same-version
           npm run dist:win
 

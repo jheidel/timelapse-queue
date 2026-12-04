@@ -8,8 +8,8 @@ RUN apk add --no-cache nodejs yarn
 
 # Install web dependencies in a separate cached layer so source edits don't
 # trigger a full dependency reinstall.
-COPY web/package.json web/yarn.lock* ./
-RUN yarn install
+COPY web/package.json web/yarn.lock ./
+RUN yarn install --frozen-lockfile
 
 # Copy web source files and build the frontend.
 COPY web/ .
