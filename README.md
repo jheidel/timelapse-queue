@@ -18,9 +18,8 @@ The easiest way to use Timelapse Queue is the standalone **Desktop App** for Win
 3. **Add one or more sequences**, tweak crop/effects if you like, and **queue your renders**. Closing the window collapses the app to your system tray so queued renders keep running in the background and notify you when finished.
 
 > **First-run note & code signing:**
-> - **Windows:** Free Windows code signing is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (see the [Code Signing Policy](#code-signing-policy)). If SmartScreen appears on unsigned pre-approval builds, click **More info → Run anyway**. Uninstall anytime via Windows **Settings → Apps** (or delete the portable `.exe`).
-> - **macOS:** Builds are intentionally unsigned because Apple requires a paid ($99/year) Apple Developer subscription. On first launch, right-click **Timelapse Queue** in Applications and choose **Open** (or run `xattr -cr "/Applications/Timelapse Queue.app"` once in Terminal). Uninstall by deleting the app from Applications.
-> - **Linux:** Uninstall `.deb` via `sudo apt remove timelapse-queue-desktop` or delete the `.AppImage` file.
+> - **Windows:** Free Windows code signing is provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (see the [Code Signing Policy](#code-signing-policy)). If SmartScreen appears on unsigned pre-approval builds, click **More info → Run anyway**.
+> - **macOS:** Builds are intentionally unsigned because Apple requires a paid ($99/year) Apple Developer subscription. On first launch, right-click **Timelapse Queue** in Applications and choose **Open** (or run `xattr -cr "/Applications/Timelapse Queue.app"` once in Terminal).
 
 *Running on a NAS or want to offload heavyweight renders onto another machine? See the [Docker Server Setup](#docker-server-setup) below.*
 
@@ -47,6 +46,12 @@ Queue multiple timelapses to process sequentially in the background, then open f
 - **Photo Stacking & Creative Effects:** Classic **Lighten** / **Darken**, **Comet Trails**, **True-Color Lighten / Darken** (luminance blending without color fringing), **Motion Blur** (virtual ND long exposure), **Crowd & Traffic Eraser**, **Optical Light Glow**, **Chromatic Time-Echo (Prism)**, **Time-Slice Wave (Slit-Scan)**, **Chronophotography**, and **Motion Energy Glow** — all with fast interactive previews.
 - **Auto-Deflicker:** Smooths subtle frame-to-frame brightness flicker during sunrises, sunsets, or shifting exposure.
 - **Background Queue:** Renders run sequentially while you keep queuing new clips; completed videos open directly in your default video player (or via **Show in Folder**).
+
+## Uninstalling
+
+- **Windows:** Uninstall via **Settings → Apps** (for the installer) or delete the portable `.exe`.
+- **macOS:** Move **Timelapse Queue** from **Applications** to the Trash.
+- **Linux:** Run `sudo apt remove timelapse-queue-desktop` (for the `.deb` package) or delete the `.AppImage` file.
 
 ---
 
