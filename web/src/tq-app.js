@@ -262,6 +262,36 @@ export class TimelapseQueueApp extends LitElement {
       opacity: 0.85;
     }
 
+    .drawer-footer-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-top: 8px;
+      color: var(--md-sys-color-primary);
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 16px;
+      border-radius: 4px;
+    }
+
+    .drawer-footer-link:first-child {
+      margin-top: 0;
+    }
+
+    .drawer-footer-link:hover {
+      text-decoration: underline;
+    }
+
+    .drawer-footer-link:focus-visible {
+      outline: 2px solid var(--md-sys-color-primary);
+      outline-offset: 2px;
+    }
+
+    .drawer-footer-link tq-icon {
+      --tq-icon-size: 13px;
+    }
+
     /* Main Content Column */
     .main-column {
       flex: 1;
@@ -397,14 +427,23 @@ export class TimelapseQueueApp extends LitElement {
             </button>
           </nav>
 
-          ${this.buildTimestamp
-            ? html`
-                <div class="drawer-footer">
+          <div class="drawer-footer">
+            ${this.buildTimestamp
+              ? html`
                   <div class="drawer-footer-label">Last Software Update</div>
                   <div>${this.buildTimestamp}</div>
-                </div>
-              `
-            : ''}
+                `
+              : ''}
+            <a
+              class="drawer-footer-link"
+              href="https://github.com/jheidel/timelapse-queue"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>View on GitHub</span>
+              <tq-icon name="open_in_new"></tq-icon>
+            </a>
+          </div>
         </aside>
 
         <div class="main-column">

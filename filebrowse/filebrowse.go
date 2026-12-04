@@ -1,10 +1,10 @@
 package filebrowse
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"net/http"
 	"os"
 	"path"
@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	cache "github.com/patrickmn/go-cache"
@@ -21,6 +22,9 @@ import (
 const (
 	// FilesystemCacheDuration controls the maximum allowed staleness of filesystem entries.
 	FilesystemCacheDuration = 15 * time.Second
+
+	// maxChildScanWorkers bounds concurrent 1-level child directory scans.
+	maxChildScanWorkers = 8
 )
 
 var (
@@ -53,14 +57,28 @@ func NewFileBrowser(root string) *FileBrowser {
 }
 
 type Directory struct {
-	Name string
-	Path string
+	Name           string     `json:"Name"`
+	Path           string     `json:"Path"`
+	TimelapseCount int        `json:"TimelapseCount,omitempty"`
+	SubdirCount    int        `json:"SubdirCount,omitempty"`
+	Timelapse      *Timelapse `json:"Timelapse,omitempty"`
 }
 type Response struct {
 	OpenPathPrefix string `json:"OpenPathPrefix,omitempty"`
 	Parents        []*Directory
 	Dirs           []*Directory
 	Timelapses     []*Timelapse
+}
+
+func isWithinRoot(root, candidate string) bool {
+	if candidate == root {
+		return true
+	}
+	sep := string(os.PathSeparator)
+	if strings.HasSuffix(root, sep) {
+		return strings.HasPrefix(candidate, root)
+	}
+	return strings.HasPrefix(candidate, root+sep)
 }
 
 func (f *FileBrowser) GetFullPath(p string) (string, error) {
@@ -72,7 +90,7 @@ func (f *FileBrowser) GetFullPath(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !strings.HasPrefix(b, root) {
+	if !isWithinRoot(root, b) {
 		return "", errors.New("permission denied, not in root")
 	}
 	return b, nil
@@ -81,7 +99,7 @@ func (f *FileBrowser) GetFullPath(p string) (string, error) {
 func (f *FileBrowser) getSingleTimelapse(p string) (*Timelapse, error) {
 	dir, name := path.Split(p)
 
-	contents, err := f.listPath(dir)
+	contents, err := f.scanDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -119,16 +137,14 @@ type tkey struct {
 }
 
 func (a tkey) less(b tkey) bool {
-	if b.prefix > a.prefix {
-		return true
+	if a.prefix != b.prefix {
+		return a.prefix < b.prefix
 	}
-	if b.num > a.num {
-		return true
-	}
-	return false
+	return a.num < b.num
 }
 
-func (f *FileBrowser) listPath(p string) (*Response, error) {
+// scanDir reads a single directory without inspecting child subdirectories.
+func (f *FileBrowser) scanDir(p string) (*Response, error) {
 	root, err := filepath.EvalSymlinks(f.Root)
 	if err != nil {
 		return nil, err
@@ -137,23 +153,23 @@ func (f *FileBrowser) listPath(p string) (*Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasPrefix(b, root) {
+	if !isWithinRoot(root, b) {
 		return nil, errors.New("permission denied, not in root")
 	}
 
-	var files []os.FileInfo
+	var entries []os.DirEntry
 	if v, found := f.listCache.Get(b); found {
-		files = v.([]os.FileInfo)
+		entries = v.([]os.DirEntry)
 	} else {
 		start := time.Now()
-		v, err := ioutil.ReadDir(b)
+		v, err := os.ReadDir(b)
 		if err != nil {
 			return nil, err
 		}
-		elapsed := time.Now().Sub(start).Truncate(time.Millisecond)
+		elapsed := time.Since(start).Truncate(time.Millisecond)
 		log.Infof("Read of %v returned %d entries in %v", b, len(v), elapsed)
 		f.listCache.Set(b, v, cache.DefaultExpiration)
-		files = v
+		entries = v
 	}
 
 	r := &Response{}
@@ -161,23 +177,23 @@ func (f *FileBrowser) listPath(p string) (*Response, error) {
 	tmap := make(map[tkey]*Timelapse)
 
 	// Generate list of directories and timelapse files.
-	for _, finfo := range files {
-		if excludeRE.MatchString(finfo.Name()) {
+	for _, entry := range entries {
+		if excludeRE.MatchString(entry.Name()) {
 			continue // Not an interesting file or directory.
 		}
-		rel, err := filepath.Rel(root, filepath.Join(b, finfo.Name()))
+		rel, err := filepath.Rel(root, filepath.Join(b, entry.Name()))
 		if err != nil {
 			return nil, err
 		}
-		if finfo.IsDir() {
+		if entry.IsDir() {
 			d := &Directory{
-				Name: finfo.Name(),
+				Name: entry.Name(),
 				Path: rel,
 			}
 			r.Dirs = append(r.Dirs, d)
 			continue
 		}
-		ms := timelapseRE.FindStringSubmatch(finfo.Name())
+		ms := timelapseRE.FindStringSubmatch(entry.Name())
 		if ms == nil || len(ms) != 4 {
 			continue
 		}
@@ -205,7 +221,7 @@ func (f *FileBrowser) listPath(p string) (*Response, error) {
 			num:    num,
 		}
 		tmap[key] = &Timelapse{
-			Name:       finfo.Name(),
+			Name:       entry.Name(),
 			Path:       rel,
 			ParentPath: p,
 			Prefix:     prefix,
@@ -220,7 +236,7 @@ func (f *FileBrowser) listPath(p string) (*Response, error) {
 		// Find smallest key.
 		var kmin tkey
 		var found bool
-		for k, _ := range tmap {
+		for k := range tmap {
 			if !found || k.less(kmin) {
 				kmin = k
 				found = true
@@ -230,10 +246,10 @@ func (f *FileBrowser) listPath(p string) (*Response, error) {
 		// Count up sequentially and extract all in the same sequence.
 		t := tmap[kmin]
 		count := 0
-		for p := t.Start; ; p++ {
+		for idx := t.Start; ; idx++ {
 			k := tkey{
 				prefix: t.Prefix,
-				num:    p,
+				num:    idx,
 			}
 			if _, ok := tmap[k]; ok {
 				delete(tmap, k)
@@ -272,13 +288,60 @@ func (f *FileBrowser) listPath(p string) (*Response, error) {
 	return r, nil
 }
 
+// listPath lists a directory and peeks one level into each direct subdirectory
+// so single-sequence folders can be previewed and added from the parent view.
+func (f *FileBrowser) listPath(ctx context.Context, p string) (*Response, error) {
+	r, err := f.scanDir(p)
+	if err != nil {
+		return nil, err
+	}
+	if len(r.Dirs) == 0 {
+		return r, nil
+	}
+
+	workers := maxChildScanWorkers
+	if len(r.Dirs) < workers {
+		workers = len(r.Dirs)
+	}
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+
+	for _, dir := range r.Dirs {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(d *Directory) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if ctx != nil && ctx.Err() != nil {
+				return
+			}
+			child, err := f.scanDir(d.Path)
+			if err != nil {
+				log.Debugf("Skipping child directory preview for %v: %v", d.Path, err)
+				return
+			}
+			d.TimelapseCount = len(child.Timelapses)
+			d.SubdirCount = len(child.Dirs)
+			if len(child.Timelapses) == 1 {
+				d.Timelapse = child.Timelapses[0]
+			}
+		}(dir)
+	}
+	wg.Wait()
+
+	return r, nil
+}
+
 func (f *FileBrowser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	p := r.Form.Get("path")
-	response, err := f.listPath(p)
+	response, err := f.listPath(r.Context(), p)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

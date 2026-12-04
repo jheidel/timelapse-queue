@@ -47,7 +47,7 @@ func TestIntegration(t *testing.T) {
 	ctx, cancel := chromedp.NewContext(allocCtx, chromedp.WithLogf(log.Printf))
 	defer cancel()
 
-	first_folder := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("div.files.dirs > div:nth-child(1) > button.dir-button")`
+	first_folder := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("button.dir-button, button.folder-card-header")`
 
 	add_part := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("div.files.timelapses > div.timelapse .add-button")`
 

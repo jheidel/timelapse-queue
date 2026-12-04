@@ -285,6 +285,13 @@ export class Browse extends LitElement {
         margin-bottom: 0;
       }
 
+      .section-hint {
+        margin: -6px 0 12px 0;
+        font-size: 12px;
+        line-height: 17px;
+        color: var(--md-sys-color-on-surface-variant);
+      }
+
       .files.dirs {
         display: flex;
         flex-wrap: wrap;
@@ -295,7 +302,7 @@ export class Browse extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: 10px;
-        padding: 10px 16px;
+        padding: 10px 14px;
         border: 1px solid var(--md-sys-color-outline-variant);
         border-radius: var(--tq-radius-md);
         background-color: var(--md-sys-color-surface-container-lowest);
@@ -320,6 +327,130 @@ export class Browse extends LitElement {
       .dir-button tq-icon {
         --tq-icon-size: 20px;
         color: var(--md-sys-color-primary);
+      }
+
+      .dir-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: var(--tq-radius-pill);
+        background-color: var(--md-sys-color-surface-container-high);
+        color: var(--md-sys-color-on-surface-variant);
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 16px;
+        white-space: nowrap;
+      }
+
+      .dir-badge.is-multi {
+        background-color: var(--md-sys-color-primary-container);
+        color: var(--md-sys-color-on-primary-container);
+        font-weight: 600;
+      }
+
+      .folder-card-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+        padding: 9px 10px 9px 12px;
+        border: none;
+        border-bottom: 1px solid var(--md-sys-color-outline-variant);
+        background-color: var(--md-sys-color-surface-container-low);
+        color: var(--md-sys-color-on-surface);
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+        transition: background-color 140ms ease, color 140ms ease;
+      }
+
+      .folder-card-header:hover {
+        background-color: color-mix(
+          in srgb,
+          var(--md-sys-color-primary-container) 48%,
+          var(--md-sys-color-surface-container-low)
+        );
+      }
+
+      .folder-card-header:hover .folder-card-name,
+      .folder-card-header:hover .folder-card-chevron {
+        color: var(--md-sys-color-primary);
+      }
+
+      .folder-card-header:hover .folder-card-chevron {
+        transform: translateX(2px);
+      }
+
+      .folder-card-header:focus-visible {
+        outline: 2px solid var(--md-sys-color-primary);
+        outline-offset: -2px;
+      }
+
+      .timelapse.is-selected .folder-card-header {
+        background-color: color-mix(
+          in srgb,
+          var(--md-sys-color-primary-container) 55%,
+          var(--md-sys-color-surface-container-low)
+        );
+        border-bottom-color: color-mix(
+          in srgb,
+          var(--md-sys-color-primary) 26%,
+          var(--md-sys-color-outline-variant)
+        );
+      }
+
+      .folder-card-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .folder-card-title tq-icon {
+        --tq-icon-size: 18px;
+        color: var(--md-sys-color-primary);
+      }
+
+      .folder-card-name {
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 20px;
+        color: var(--md-sys-color-on-surface);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        transition: color 140ms ease;
+      }
+
+      .folder-card-nav {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+      }
+
+      .folder-sub-badge {
+        padding: 2px 7px;
+        border-radius: var(--tq-radius-pill);
+        background-color: var(--md-sys-color-surface-container-high);
+        color: var(--md-sys-color-on-surface-variant);
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 16px;
+        white-space: nowrap;
+      }
+
+      .folder-card-chevron {
+        --tq-icon-size: 18px;
+        color: var(--md-sys-color-on-surface-variant);
+        transition: transform 140ms ease, color 140ms ease;
+      }
+
+      .selected-folder {
+        font-weight: 500;
+        color: var(--md-sys-color-on-surface);
       }
 
       md-divider {
@@ -579,10 +710,94 @@ export class Browse extends LitElement {
     return raw.replace(/[\\/]+$/, '');
   }
 
+  _partFolderLabel(item) {
+    const cleaned = (item?.ParentPath || '').replace(/^\.?\/+|\/+$/g, '');
+    if (!cleaned || cleaned === '.') {
+      return '';
+    }
+    const segs = cleaned.split('/').filter(Boolean);
+    return segs[segs.length - 1] || '';
+  }
+
+  _renderTimelapseCard(item, { dir = null } = {}) {
+    const selectedCount = this._selectedCountFor(item.Path);
+    const subdirCount = dir?.SubdirCount || 0;
+    return html`
+      <div class="timelapse ${dir ? 'is-folder-card' : ''} ${selectedCount > 0 ? 'is-selected' : ''}">
+        ${dir
+          ? html`
+              <button
+                type="button"
+                class="folder-card-header"
+                title="Open folder ${dir.Name}"
+                @click="${() => this._onSelectDir(dir.Path)}"
+              >
+                <span class="folder-card-title">
+                  <tq-icon name="folder"></tq-icon>
+                  <span class="folder-card-name">${dir.Name}</span>
+                </span>
+                <span class="folder-card-nav">
+                  ${subdirCount > 0
+                    ? html`
+                        <span class="folder-sub-badge">
+                          +${subdirCount} ${subdirCount === 1 ? 'folder' : 'folders'}
+                        </span>
+                      `
+                    : ''}
+                  <tq-icon class="folder-card-chevron" name="chevron_right"></tq-icon>
+                </span>
+              </button>
+            `
+          : ''}
+        <div class="thumb-wrapper">
+          <a
+            class="thumb-link"
+            href="${imageUrl(item.Path)}"
+            target="_blank"
+            title="Open full-resolution preview"
+          >
+            <img
+              src="${imageUrl(item.Path, { thumb: true })}"
+              alt="${dir ? `${dir.Name}: ${item.Name}` : item.Name}"
+              loading="lazy"
+            >
+          </a>
+          ${selectedCount > 0
+            ? html`
+                <span class="added-chip">
+                  <tq-icon name="check"></tq-icon>
+                  ${selectedCount > 1 ? `Added ×${selectedCount}` : 'Added'}
+                </span>
+              `
+            : ''}
+        </div>
+        <div class="timelapse-body">
+          <div class="timelapse-meta">
+            <div class="timelapse-name">${item.Name}</div>
+            <div class="timelapse-count">
+              ${item.Count} ${item.Count === 1 ? 'image' : 'images'} · ${formatDuration(item.Count, 60)} at 60 fps
+            </div>
+          </div>
+          <div class="timelapse-action">
+            <md-filled-tonal-button
+              class="add-button"
+              @click="${() => this._onAddPart(item)}"
+            >
+              <tq-icon slot="icon" name="add"></tq-icon>
+              ${selectedCount > 0 ? 'Add Again' : 'Add'}
+            </md-filled-tonal-button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   render() {
     const parents = this.response?.Parents || [];
     const dirs = this.response?.Dirs || [];
     const timelapses = this.response?.Timelapses || [];
+    const previewDirs = dirs.filter((d) => d.TimelapseCount === 1 && d.Timelapse);
+    const navDirs = dirs.filter((d) => !(d.TimelapseCount === 1 && d.Timelapse));
     const totalCount = this.timelapseSummary?.Count ?? this.parts.reduce((s, p) => s + (p.Count || 0), 0);
     const rootLabel = this._rootLabel();
 
@@ -654,89 +869,96 @@ export class Browse extends LitElement {
                 </div>
               `
             : html`
-                ${dirs.length > 0
+                ${navDirs.length > 0
                   ? html`
                       <div class="section-block">
                         <div class="section-label">Folders</div>
                         <div class="files dirs">
-                          ${dirs.map(
-                            (item) => html`
+                          ${navDirs.map((item) => {
+                            const seqCount = item.TimelapseCount || 0;
+                            const subCount = item.SubdirCount || 0;
+                            const badgeText =
+                              seqCount > 1
+                                ? `${seqCount} sequences`
+                                : subCount > 0
+                                  ? `${subCount} ${subCount === 1 ? 'folder' : 'folders'}`
+                                  : '';
+                            const titleParts = [];
+                            if (seqCount > 1) {
+                              titleParts.push(`${seqCount} image sequences`);
+                            }
+                            if (subCount > 0) {
+                              titleParts.push(`${subCount} ${subCount === 1 ? 'subfolder' : 'subfolders'}`);
+                            }
+                            const dirTitle = titleParts.length
+                              ? `${item.Name} (${titleParts.join(', ')})`
+                              : item.Name;
+                            return html`
                               <div>
                                 <button
                                   type="button"
                                   class="dir-button"
+                                  title="${dirTitle}"
                                   @click="${() => this._onSelectDir(item.Path)}"
                                 >
                                   <tq-icon name="folder"></tq-icon>
                                   <span>${item.Name}</span>
-                                </button>
-                              </div>
-                            `
-                          )}
-                        </div>
-                      </div>
-
-                      <md-divider></md-divider>
-                    `
-                  : ''}
-
-                <div class="section-block">
-                  <div class="section-label">Image Sequences</div>
-                  ${timelapses.length > 0
-                    ? html`
-                        <div class="files timelapses">
-                          ${timelapses.map((item) => {
-                            const selectedCount = this._selectedCountFor(item.Path);
-                            return html`
-                              <div class="timelapse ${selectedCount > 0 ? 'is-selected' : ''}">
-                                <div class="thumb-wrapper">
-                                  <a
-                                    class="thumb-link"
-                                    href="${imageUrl(item.Path)}"
-                                    target="_blank"
-                                    title="Open full-resolution preview"
-                                  >
-                                    <img src="${imageUrl(item.Path, { thumb: true })}" alt="${item.Name}" loading="lazy">
-                                  </a>
-                                  ${selectedCount > 0
-                                    ? html`
-                                        <span class="added-chip">
-                                          <tq-icon name="check"></tq-icon>
-                                          ${selectedCount > 1 ? `Added ×${selectedCount}` : 'Added'}
-                                        </span>
-                                      `
+                                  ${badgeText
+                                    ? html`<span class="dir-badge ${seqCount > 1 ? 'is-multi' : ''}">${badgeText}</span>`
                                     : ''}
-                                </div>
-                                <div class="timelapse-body">
-                                  <div class="timelapse-meta">
-                                    <div class="timelapse-name">${item.Name}</div>
-                                    <div class="timelapse-count">
-                                      ${item.Count} images · ${formatDuration(item.Count, 60)} at 60 fps
-                                    </div>
-                                  </div>
-                                  <div class="timelapse-action">
-                                    <md-filled-tonal-button
-                                      class="add-button"
-                                      @click="${() => this._onAddPart(item)}"
-                                    >
-                                      <tq-icon slot="icon" name="add"></tq-icon>
-                                      ${selectedCount > 0 ? 'Add Again' : 'Add'}
-                                    </md-filled-tonal-button>
-                                  </div>
-                                </div>
+                                </button>
                               </div>
                             `;
                           })}
                         </div>
-                      `
-                    : html`
+                      </div>
+                    `
+                  : ''}
+
+                ${timelapses.length > 0
+                  ? html`
+                      ${navDirs.length > 0 ? html`<md-divider></md-divider>` : ''}
+                      <div class="section-block">
+                        <div class="section-label">Image Sequences</div>
+                        <div class="files timelapses">
+                          ${timelapses.map((item) => this._renderTimelapseCard(item))}
+                        </div>
+                      </div>
+                    `
+                  : ''}
+
+                ${previewDirs.length > 0
+                  ? html`
+                      ${navDirs.length > 0 || timelapses.length > 0 ? html`<md-divider></md-divider>` : ''}
+                      <div class="section-block">
+                        <div class="section-label">Subfolder Sequences</div>
+                        <p class="section-hint">
+                          Folders with one image sequence. Preview and add directly, or click a folder header to open it.
+                        </p>
+                        <div class="files timelapses subfolder-timelapses">
+                          ${previewDirs.map((dir) => this._renderTimelapseCard(dir.Timelapse, { dir }))}
+                        </div>
+                      </div>
+                    `
+                  : ''}
+
+                ${timelapses.length === 0 && previewDirs.length === 0
+                  ? html`
+                      ${navDirs.length > 0 ? html`<md-divider></md-divider>` : ''}
+                      <div class="section-block">
+                        <div class="section-label">Image Sequences</div>
                         <div class="empty-state">
                           <tq-icon name="photo_library"></tq-icon>
                           <div class="empty-state-title">No timelapses in this directory</div>
-                          <p class="supporting-text">Open a folder above to locate an image sequence.</p>
+                          <p class="supporting-text">
+                            ${navDirs.length > 0
+                              ? 'Open a folder above to locate an image sequence.'
+                              : 'No folders or image sequences were found here.'}
+                          </p>
                         </div>
-                      `}
-                </div>
+                      </div>
+                    `
+                  : ''}
               `}
         </section>
 
@@ -766,8 +988,9 @@ export class Browse extends LitElement {
                 `
               : html`
                   <div class="selected-list">
-                    ${this.parts.map(
-                      (item, idx) => html`
+                    ${this.parts.map((item, idx) => {
+                      const folderLabel = this._partFolderLabel(item);
+                      return html`
                         <div class="selected-item">
                           <a
                             class="selected-thumb"
@@ -778,8 +1001,15 @@ export class Browse extends LitElement {
                             <img src="${imageUrl(item.Path, { thumb: true })}" alt="${item.Name}">
                           </a>
                           <div class="selected-meta">
-                            <div class="timelapse-name" title="${item.Name}">${item.Name}</div>
-                            <div class="timelapse-count">${item.Count} images</div>
+                            <div
+                              class="timelapse-name"
+                              title="${folderLabel ? `${folderLabel}/${item.Name}` : item.Name}"
+                            >
+                              ${item.Name}
+                            </div>
+                            <div class="timelapse-count">
+                              ${folderLabel ? html`<span class="selected-folder">${folderLabel}</span> · ` : ''}${item.Count} ${item.Count === 1 ? 'image' : 'images'}
+                            </div>
                           </div>
                           <md-icon-button
                             class="remove-part-button"
@@ -789,8 +1019,8 @@ export class Browse extends LitElement {
                             <tq-icon name="close"></tq-icon>
                           </md-icon-button>
                         </div>
-                      `
-                    )}
+                      `;
+                    })}
                   </div>
 
                   <md-divider></md-divider>
