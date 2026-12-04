@@ -1,8 +1,8 @@
 # Timelapse Queue
 
 [![CI](https://github.com/jheidel/timelapse-queue/actions/workflows/ci.yml/badge.svg)](https://github.com/jheidel/timelapse-queue/actions/workflows/ci.yml)
+[![Docker Publish](https://github.com/jheidel/timelapse-queue/actions/workflows/docker.yml/badge.svg)](https://github.com/jheidel/timelapse-queue/actions/workflows/docker.yml)
 [![Latest Release](https://img.shields.io/github/v/release/jheidel/timelapse-queue?label=desktop%20release)](https://github.com/jheidel/timelapse-queue/releases/latest)
-[![Build Status](https://app.travis-ci.com/jheidel/timelapse-queue.svg?branch=master)](https://app.travis-ci.com/jheidel/timelapse-queue)
 
 A fast, user-friendly [FFmpeg](https://ffmpeg.org/) app for turning photo sequences into 1080p and 4K MP4 timelapses ready for editors like Adobe Premiere. Used for the [HikeArt YouTube Channel](https://youtube.com/hikeart).
 
