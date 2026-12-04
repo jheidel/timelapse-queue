@@ -95,6 +95,9 @@ func main() {
 		Browser: fb,
 		Queue:   jq,
 	}
+	previewer := &engine.PreviewHandler{
+		Browser: fb,
+	}
 
 	go func() {
 		http.Handle("/filebrowser", fb)
@@ -102,6 +105,7 @@ func main() {
 		http.Handle("/image", ih)
 		http.Handle("/log", lh)
 		http.Handle("/convert", eng)
+		http.Handle("/preview-effect", previewer)
 		http.Handle("/queue", jq)
 		http.HandleFunc("/queue-cancel", jq.ServeCancel)
 		http.HandleFunc("/queue-remove", jq.ServeRemove)

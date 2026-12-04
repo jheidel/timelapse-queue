@@ -10,6 +10,7 @@ import { sharedStyles } from './styles/shared-styles.js';
 import './components/tq-icon.js';
 import { fetchDirectory, fetchTimelapse, imageUrl } from './api.js';
 import { formatDuration, formatProfileName } from './format.js';
+import { getEffectById } from './effects.js';
 import { getRecentCommonDirectory, getLastJobConfig, normalizeDirPath } from './recent.js';
 import { navigate } from './router.js';
 
@@ -608,7 +609,7 @@ export class Browse extends LitElement {
     const lastJobSpec = this.lastJob
       ? this.lastJob.RenameOnly
         ? 'Rename Image Sequence'
-        : `${formatProfileName(this.lastJob.OutputProfileName || '')}${this.lastJob.FrameRate ? ` · ${this.lastJob.FrameRate} fps` : ''}${this.lastJob.Stack ? ' · Photo Stacking' : ''}`
+        : `${formatProfileName(this.lastJob.OutputProfileName || '')}${this.lastJob.FrameRate ? ` · ${this.lastJob.FrameRate} fps` : ''}${this.lastJob.Stack ? ` · ${getEffectById(this.lastJob.StackMode).shortLabel}` : ''}`
       : '';
 
     return html`

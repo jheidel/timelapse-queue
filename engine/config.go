@@ -51,11 +51,16 @@ type baseConfig struct {
 	StackWindow       int
 	StackSkipCount    int
 	StackMode         string
+	EffectParams      map[string]float64 `json:"EffectParams,omitempty"`
 	FrameRate         int
 	OutputProfileName string
 
 	RenameOnly bool
 }
+
+// MaxEffectMemoryBytes caps estimated peak working-set RAM for a single
+// stacking/temporal effect stage so large 4K/12MP windows cannot OOM the server.
+const MaxEffectMemoryBytes int64 = 1536 << 20 // 1.5 GiB
 
 func (f *baseConfig) GetConvertOptions() *ConvertOptions {
 	return &ConvertOptions{
@@ -63,6 +68,7 @@ func (f *baseConfig) GetConvertOptions() *ConvertOptions {
 		StackWindow:    f.StackWindow,
 		StackSkipCount: f.StackSkipCount,
 		StackMode:      f.StackMode,
+		EffectParams:   f.EffectParams,
 		ProfileCPU:     f.ProfileCPU,
 		ProfileMem:     f.ProfileMem,
 		RenameOnly:     f.RenameOnly,
@@ -149,14 +155,35 @@ func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) erro
 
 	if f.Stack {
 		smax := (f.EndFrame - f.StartFrame + 1) / f.GetSkip()
-		if f.StackWindow < 0 || f.StackWindow > smax {
-			return fmt.Errorf("stacking window out of range 0..%d", smax)
-		}
-		if f.StackSkipCount < 0 || f.StackSkipCount > smax || f.StackSkipCount > f.StackWindow {
-			return fmt.Errorf("stacking skip count out of range")
-		}
-		if process.GetMergerByName(f.StackMode) == nil {
+		if !process.IsValidEffectMode(f.StackMode) {
 			return fmt.Errorf("invalid stack mode %v", f.StackMode)
+		}
+		if process.UsesWindowQueue(f.StackMode) {
+			if f.StackWindow < 0 || f.StackWindow > smax {
+				return fmt.Errorf("stacking window out of range 0..%d", smax)
+			}
+			if f.StackSkipCount < 0 || f.StackSkipCount > smax || (f.StackWindow > 0 && f.StackSkipCount > f.StackWindow) {
+				return fmt.Errorf("stacking skip count out of range")
+			}
+		} else if f.StackMode != process.EffectCrowdEraser {
+			if f.StackWindow < 2 || f.StackWindow > smax {
+				return fmt.Errorf("effect window out of range 2..%d", smax)
+			}
+		}
+		eff, err := process.BuildEffect(process.EffectConfig{
+			Mode:   f.StackMode,
+			Window: f.StackWindow,
+			Skip:   f.StackSkipCount,
+			Params: f.EffectParams,
+		})
+		if err != nil {
+			return err
+		}
+		if est := eff.EstimateMemoryBytes(outp.Width, outp.Height); est > MaxEffectMemoryBytes {
+			return fmt.Errorf(
+				"this frame window (%d) is too large for %dx%d processing; try a smaller window or switch to Smooth Motion Blur",
+				f.StackWindow, outp.Width, outp.Height,
+			)
 		}
 	}
 
@@ -209,8 +236,15 @@ func (f *baseConfig) GetExpectedFrames() int {
 		frames = frames / f.Skip
 	}
 	if f.Stack {
-		// Stacking will add additonal frames to the output.
-		frames += f.StackWindow
+		eff, err := process.BuildEffect(process.EffectConfig{
+			Mode:   f.StackMode,
+			Window: f.StackWindow,
+			Skip:   f.StackSkipCount,
+			Params: f.EffectParams,
+		})
+		if err == nil {
+			frames += eff.ExtraOutputFrames(frames)
+		}
 	}
 	return frames
 }

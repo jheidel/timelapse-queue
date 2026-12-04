@@ -32,13 +32,18 @@ type bytesMerger interface {
 }
 
 func GetMergerByName(mode string) Merger {
-	if mode == "lighten" {
+	switch mode {
+	case EffectLighten:
 		return &Lighten{}
-	}
-	if mode == "darken" {
+	case EffectDarken:
 		return &Darken{}
+	case EffectLumaLighten:
+		return &LumaLighten{}
+	case EffectLumaDarken:
+		return &LumaDarken{}
+	default:
+		return nil
 	}
-	return nil
 }
 
 type Lighten struct{}
@@ -296,6 +301,9 @@ func (s *Stacker) overlapWindow(ctx context.Context, inc <-chan *image.RGBA, out
 	lastRetained := false
 
 	for img := range inc {
+		if ctx.Err() != nil {
+			return
+		}
 		if q == nil {
 			q = newWindowQueue(img.Rect.Dx(), img.Rect.Dy(), bm)
 		}
@@ -361,6 +369,9 @@ func (s *Stacker) overlapAll(ctx context.Context, inc <-chan *image.RGBA, outc c
 	var hist []byte
 	var w, h int
 	for img := range inc {
+		if ctx.Err() != nil {
+			return
+		}
 		if hist == nil {
 			w, h = img.Rect.Dx(), img.Rect.Dy()
 			hist = make([]byte, w*h*3)

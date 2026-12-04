@@ -133,12 +133,16 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 	imagec, imerrc = transform.Process(ctx, imagec, imerrc)
 
 	if opts.Stack {
-		stacker := process.Stacker{
-			Overlap: opts.StackWindow,
-			Skip:    opts.StackSkipCount,
-			Merger:  process.GetMergerByName(opts.StackMode),
+		eff, err := process.BuildEffect(process.EffectConfig{
+			Mode:   opts.StackMode,
+			Window: opts.StackWindow,
+			Skip:   opts.StackSkipCount,
+			Params: opts.EffectParams,
+		})
+		if err != nil {
+			return err
 		}
-		imagec, imerrc = stacker.Process(ctx, imagec, imerrc)
+		imagec, imerrc = eff.Process(ctx, imagec, imerrc)
 	}
 
 	// Writes errors both to the system logger and the file logger.

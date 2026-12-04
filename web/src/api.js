@@ -42,6 +42,29 @@ export function submitConvert(config) {
   return postForm('/convert', { request: JSON.stringify(config) });
 }
 
+export async function fetchEffectPreview(config, signal) {
+  const body = new URLSearchParams();
+  body.set('request', JSON.stringify(config));
+  const resp = await fetch('/preview-effect', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+    signal,
+  });
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(text.trim() || `Preview failed (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  return {
+    blobUrl: URL.createObjectURL(blob),
+    ms: parseInt(resp.headers.get('X-Preview-Ms') || '0', 10),
+    frame: parseInt(resp.headers.get('X-Preview-Frame') || '0', 10),
+    framesUsed: parseInt(resp.headers.get('X-Preview-Frames-Used') || '1', 10),
+    cacheHits: parseInt(resp.headers.get('X-Preview-Cache-Hits') || '0', 10),
+  };
+}
+
 export function fetchQueue() {
   return fetchJson('/queue');
 }

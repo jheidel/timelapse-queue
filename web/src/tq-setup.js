@@ -1,10 +1,12 @@
 import { LitElement, html, css, unsafeCSS } from 'lit';
 import '@material/web/button/filled-button.js';
+import '@material/web/button/filled-tonal-button.js';
 import '@material/web/button/outlined-button.js';
 import '@material/web/button/text-button.js';
 import '@material/web/checkbox/checkbox.js';
 import '@material/web/divider/divider.js';
 import '@material/web/progress/circular-progress.js';
+import '@material/web/progress/linear-progress.js';
 import '@material/web/select/outlined-select.js';
 import '@material/web/select/select-option.js';
 import '@material/web/slider/slider.js';
@@ -14,8 +16,20 @@ import cropperCss from 'cropperjs/dist/cropper.css?inline';
 import { sharedStyles } from './styles/shared-styles.js';
 import './components/tq-icon.js';
 import './components/tq-collapsible.js';
-import { fetchProfiles, fetchTimelapse, submitConvert, imageUrl } from './api.js';
+import './components/tq-effects-guide.js';
+import { fetchProfiles, fetchTimelapse, submitConvert, fetchEffectPreview, imageUrl } from './api.js';
 import { formatDuration, formatProfileName } from './format.js';
+import {
+  STACKING_EFFECTS,
+  FALLOFF_OPTIONS,
+  ERASER_OPTIONS,
+  MAX_EFFECT_RAM_MB,
+  getEffectById,
+  usesWindowQueue,
+  extraOutputFramesForEffect,
+  estimateEffectMemoryMB,
+  formatEffectSummary,
+} from './effects.js';
 import { recordRecentTimelapse, saveLastJobConfig, getLastJobConfig } from './recent.js';
 import { navigate } from './router.js';
 
@@ -44,6 +58,16 @@ export class Setup extends LitElement {
     stackSkip: { type: Boolean },
     stackSkipCount: { type: Number },
     stackMode: { type: String },
+    cometFalloff: { type: Number },
+    eraserPersistence: { type: Number },
+    previewOpen: { type: Boolean },
+    previewCompareOriginal: { type: Boolean },
+    previewFrame: { type: Number },
+    previewLoading: { type: Boolean },
+    previewUrl: { type: String },
+    previewMeta: { type: Object },
+    previewError: { type: String },
+    guideOpen: { type: Boolean },
     renameOnly: { type: Boolean },
     profileCPU: { type: Boolean },
     profileMem: { type: Boolean },
@@ -73,6 +97,16 @@ export class Setup extends LitElement {
     this.stackSkip = false;
     this.stackSkipCount = 3;
     this.stackMode = 'lighten';
+    this.cometFalloff = 0;
+    this.eraserPersistence = 2;
+    this.previewOpen = false;
+    this.previewCompareOriginal = false;
+    this.previewFrame = -1;
+    this.previewLoading = false;
+    this.previewUrl = '';
+    this.previewMeta = null;
+    this.previewError = '';
+    this.guideOpen = false;
     this.renameOnly = false;
     this.profileCPU = false;
     this.profileMem = false;
@@ -85,6 +119,8 @@ export class Setup extends LitElement {
     this._presetCrop = null;
     this._presetFrameRange = null;
     this._frameDebounce = null;
+    this._previewDebounce = null;
+    this._previewAbort = null;
   }
 
   connectedCallback() {
@@ -97,6 +133,11 @@ export class Setup extends LitElement {
     this._destroyCropper();
     if (this._frameDebounce) {
       clearTimeout(this._frameDebounce);
+    }
+    this._cancelEffectPreview();
+    if (this.previewUrl) {
+      URL.revokeObjectURL(this.previewUrl);
+      this.previewUrl = '';
     }
   }
 
@@ -117,6 +158,35 @@ export class Setup extends LitElement {
     }
     if (changed.has('profiles') || changed.has('profileName')) {
       this._syncProfileSelect();
+    }
+    if (changed.has('stack') || changed.has('stackMode')) {
+      this._syncStackSelect();
+    }
+    const previewDeps = [
+      'stackMode',
+      'stackWindow',
+      'stackAll',
+      'stackSkip',
+      'stackSkipCount',
+      'cometFalloff',
+      'eraserPersistence',
+      'previewFrame',
+      'previewCompareOriginal',
+      'startFrame',
+      'endFrame',
+      'skipEnabled',
+      'skip',
+      'crop',
+    ];
+    if (
+      this.previewOpen &&
+      this.stack &&
+      !this.renameOnly &&
+      this.timelapse &&
+      previewDeps.some((k) => changed.has(k))
+    ) {
+      const immediate = changed.has('previewCompareOriginal') || changed.has('stackMode');
+      this._scheduleEffectPreview(immediate);
     }
   }
 
@@ -146,6 +216,14 @@ export class Setup extends LitElement {
     }
     if (last.StackMode) {
       this.stackMode = last.StackMode;
+    }
+    if (last.EffectParams) {
+      if (Number.isFinite(last.EffectParams.falloff)) {
+        this.cometFalloff = last.EffectParams.falloff;
+      }
+      if (Number.isFinite(last.EffectParams.persistence)) {
+        this.eraserPersistence = last.EffectParams.persistence;
+      }
     }
     this.profileCPU = Boolean(last.ProfileCPU);
     this.profileMem = Boolean(last.ProfileMem);
@@ -210,6 +288,157 @@ export class Setup extends LitElement {
     }
   }
 
+  async _syncStackSelect() {
+    if (!this.stack) {
+      return;
+    }
+    await this.updateComplete;
+    const select = this.renderRoot.querySelector('#effect-mode-select');
+    if (select && select.value !== this.stackMode) {
+      select.select(this.stackMode);
+    }
+  }
+
+  get _selectedEffect() {
+    return getEffectById(this.stackMode);
+  }
+
+  _effectParamsObject() {
+    const kind = this._selectedEffect.controlKind;
+    if (kind === 'comet') {
+      return { falloff: this.cometFalloff };
+    }
+    if (kind === 'crowd_eraser') {
+      return { persistence: this.eraserPersistence };
+    }
+    return undefined;
+  }
+
+  _onSelectStackMode(mode) {
+    if (!mode) {
+      return;
+    }
+    const prevKind = this._selectedEffect.controlKind;
+    const nextEff = getEffectById(mode);
+    this.stackMode = nextEff.id;
+    // Gently pick a sensible default window when switching between trail effects and motion blur.
+    if (nextEff.controlKind === 'motion_blur' && prevKind !== 'motion_blur' && this.stackWindow > 24) {
+      this.stackWindow = Math.min(nextEff.defaultWindow, Math.max(2, this._maxStackWindow));
+    } else if (nextEff.controlKind === 'comet' && prevKind === 'motion_blur' && this.stackWindow < 20) {
+      this.stackWindow = Math.min(nextEff.defaultWindow, Math.max(2, this._maxStackWindow));
+    }
+  }
+
+  _defaultPreviewFrame() {
+    const span = Math.max(0, this.endFrame - this.startFrame);
+    if (span === 0) {
+      return this.startFrame;
+    }
+    const targetOffset = Math.min(span, Math.max(12, Math.floor(span / 2)));
+    return this.startFrame + targetOffset;
+  }
+
+  _toggleEffectPreview() {
+    if (this.previewOpen) {
+      this.previewOpen = false;
+      this._cancelEffectPreview();
+      return;
+    }
+    if (this.previewFrame < this.startFrame || this.previewFrame > this.endFrame) {
+      this.previewFrame = this._defaultPreviewFrame();
+    }
+    this.previewOpen = true;
+    this._scheduleEffectPreview(true);
+  }
+
+  _cancelEffectPreview() {
+    if (this._previewDebounce) {
+      clearTimeout(this._previewDebounce);
+      this._previewDebounce = null;
+    }
+    if (this._previewAbort) {
+      this._previewAbort.abort();
+      this._previewAbort = null;
+    }
+  }
+
+  _scheduleEffectPreview(immediate = false) {
+    if (!this.previewOpen || !this.stack || this.renameOnly || !this.timelapse) {
+      return;
+    }
+    if (this._previewDebounce) {
+      clearTimeout(this._previewDebounce);
+    }
+    this._previewDebounce = setTimeout(() => {
+      this._runEffectPreview();
+    }, immediate ? 0 : 180);
+  }
+
+  async _runEffectPreview() {
+    if (!this.previewOpen || !this.path || !this.timelapse) {
+      return;
+    }
+    if (this._previewAbort) {
+      this._previewAbort.abort();
+    }
+    const controller = new AbortController();
+    this._previewAbort = controller;
+
+    const clampedFrame = Math.max(
+      this.startFrame,
+      Math.min(this.endFrame, this.previewFrame < 0 ? this._defaultPreviewFrame() : this.previewFrame)
+    );
+    const kind = this._selectedEffect.controlKind;
+    const req = {
+      Path: this.path,
+      X: this.crop.x || 0,
+      Y: this.crop.y || 0,
+      Width: this.crop.width || 0,
+      Height: this.crop.height || 0,
+      Rotate: this.crop.rotate || 0,
+      StartFrame: this.startFrame,
+      EndFrame: this.endFrame,
+      Skip: this.skipEnabled ? parseInt(this.skip, 10) || 1 : 1,
+      PreviewFrame: clampedFrame,
+      Stack: true,
+      StackWindow: kind === 'window_queue' && this.stackAll ? 0 : parseInt(this.stackWindow, 10) || 0,
+      StackSkipCount: kind === 'window_queue' && this.stackSkip ? parseInt(this.stackSkipCount, 10) || 0 : 0,
+      StackMode: this.stackMode,
+      EffectParams: this._effectParamsObject(),
+      CompareOriginal: this.previewCompareOriginal,
+    };
+
+    this.previewLoading = true;
+    this.previewError = '';
+    try {
+      const res = await fetchEffectPreview(req, controller.signal);
+      if (controller.signal.aborted) {
+        URL.revokeObjectURL(res.blobUrl);
+        return;
+      }
+      if (this.previewUrl) {
+        URL.revokeObjectURL(this.previewUrl);
+      }
+      this.previewUrl = res.blobUrl;
+      this.previewMeta = {
+        ms: res.ms,
+        frame: res.frame,
+        framesUsed: res.framesUsed,
+        cacheHits: res.cacheHits,
+      };
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        return;
+      }
+      this.previewError = err.message || 'Failed to render effect preview.';
+    } finally {
+      if (this._previewAbort === controller) {
+        this._previewAbort = null;
+        this.previewLoading = false;
+      }
+    }
+  }
+
   get _selectedProfile() {
     return this.profiles.find((p) => p.Name === this.profileName) || this.profiles[0] || null;
   }
@@ -236,12 +465,39 @@ export class Setup extends LitElement {
   }
 
   get _stackWindowInvalid() {
-    return (
-      this.stack &&
-      !this.renameOnly &&
-      !this.stackAll &&
-      (this.stackWindow < 1 || this.stackWindow > this._maxStackWindow)
+    if (!this.stack || this.renameOnly) {
+      return false;
+    }
+    const kind = this._selectedEffect.controlKind;
+    if (kind === 'crowd_eraser') {
+      return false;
+    }
+    if (kind === 'window_queue') {
+      return !this.stackAll && (this.stackWindow < 1 || this.stackWindow > this._maxStackWindow);
+    }
+    return this.stackWindow < 2 || this.stackWindow > this._maxStackWindow;
+  }
+
+  get _estimatedEffectRamMB() {
+    if (!this.stack || this.renameOnly) {
+      return 0;
+    }
+    const profile = this._selectedProfile;
+    if (!profile) {
+      return 0;
+    }
+    return estimateEffectMemoryMB(
+      this.stackMode,
+      profile.Width,
+      profile.Height,
+      this.stackWindow,
+      this.stackAll,
+      this.stackSkip ? this.stackSkipCount : 1
     );
+  }
+
+  get _effectMemoryExceeded() {
+    return this.stack && !this.renameOnly && this._estimatedEffectRamMB > MAX_EFFECT_RAM_MB;
   }
 
   get _outputFrames() {
@@ -250,8 +506,8 @@ export class Setup extends LitElement {
     }
     const baseFrames = this._effectiveSourceFrames;
     let outFrames = baseFrames;
-    if (this.stack && !this.renameOnly && !this.stackAll && this.stackWindow > 0) {
-      outFrames += Math.min(this.stackWindow, baseFrames);
+    if (this.stack && !this.renameOnly) {
+      outFrames += extraOutputFramesForEffect(this.stackMode, baseFrames, this.stackWindow, this.stackAll);
     }
     return outFrames;
   }
@@ -473,6 +729,10 @@ export class Setup extends LitElement {
       return;
     }
 
+    const kind = this._selectedEffect.controlKind;
+    const isWindowQueue = kind === 'window_queue';
+    const effectParams = this.stack ? this._effectParamsObject() : undefined;
+
     const config = {
       Path: this.path,
       X: this.crop.x || 0,
@@ -486,12 +746,16 @@ export class Setup extends LitElement {
       EndFrame: this.endFrame,
       Skip: this.skipEnabled ? parseInt(this.skip, 10) || 0 : 0,
       Stack: this.stack,
-      StackWindow: this.stackAll ? 0 : parseInt(this.stackWindow, 10) || 0,
-      StackSkipCount: this.stackSkip ? parseInt(this.stackSkipCount, 10) || 0 : 0,
+      StackWindow: isWindowQueue && this.stackAll ? 0 : parseInt(this.stackWindow, 10) || 0,
+      StackSkipCount: isWindowQueue && this.stackSkip ? parseInt(this.stackSkipCount, 10) || 0 : 0,
       StackMode: this.stackMode,
       OutputProfileName: profile.Name,
       RenameOnly: this.renameOnly,
     };
+
+    if (effectParams) {
+      config.EffectParams = effectParams;
+    }
 
     if (this.profileCPU) {
       config.ProfileCPU = true;
@@ -500,6 +764,7 @@ export class Setup extends LitElement {
       config.ProfileMem = true;
     }
 
+    this._cancelEffectPreview();
     this.submitting = true;
     this.error = '';
     try {
@@ -717,6 +982,191 @@ export class Setup extends LitElement {
         padding-top: 2px;
       }
 
+      .effect-help-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      .effect-help-bar .supporting-text {
+        flex: 1;
+        min-width: 200px;
+      }
+
+      .guide-link-btn {
+        flex-shrink: 0;
+      }
+
+      .ram-warning {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 10px 14px;
+        border-radius: var(--tq-radius-md);
+        background-color: var(--tq-status-interrupted-bg);
+        color: var(--tq-status-interrupted-fg);
+        font-size: 13px;
+        line-height: 18px;
+      }
+
+      .ram-warning-text {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: 1;
+        min-width: 200px;
+      }
+
+      .ram-warning-text tq-icon {
+        --tq-icon-size: 18px;
+        color: var(--tq-status-interrupted-accent);
+      }
+
+      /* Fast Built-In Effect Preview Card */
+      .preview-section {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .preview-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px 12px;
+      }
+
+      .preview-toolbar-left {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      .compare-segment {
+        display: inline-flex;
+        align-items: stretch;
+        height: 40px;
+        border: 1px solid var(--md-sys-color-outline);
+        border-radius: 9999px;
+        overflow: hidden;
+        background-color: var(--md-sys-color-surface-container-lowest);
+      }
+
+      .compare-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        border: none;
+        background: transparent;
+        color: var(--md-sys-color-on-surface);
+        font: inherit;
+        font-size: 13px;
+        font-weight: 500;
+        padding: 0 16px;
+        cursor: pointer;
+        transition: background-color 120ms ease, color 120ms ease;
+      }
+
+      .compare-btn tq-icon {
+        --tq-icon-size: 16px;
+      }
+
+      .compare-btn + .compare-btn {
+        border-left: 1px solid var(--md-sys-color-outline);
+      }
+
+      .compare-btn:hover {
+        background-color: var(--md-sys-color-surface-container-low);
+      }
+
+      .compare-btn.active {
+        background-color: var(--md-sys-color-secondary-container);
+        color: var(--md-sys-color-on-secondary-container);
+        font-weight: 600;
+      }
+
+      .preview-meta-pill {
+        font-size: 12px;
+        color: var(--md-sys-color-on-surface-variant);
+      }
+
+      .preview-card {
+        border: 1px solid var(--md-sys-color-outline-variant);
+        border-radius: var(--tq-radius-md);
+        overflow: hidden;
+        background-color: var(--md-sys-color-surface-container-lowest);
+      }
+
+      .preview-viewport {
+        position: relative;
+        background-color: #16181c;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .preview-viewport.is-empty {
+        min-height: 180px;
+      }
+
+      .preview-viewport img {
+        display: block;
+        width: 100%;
+        height: auto;
+        transition: opacity 140ms ease;
+      }
+
+      .preview-viewport img.is-refreshing {
+        opacity: 0.72;
+      }
+
+      .preview-progress {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 5;
+        --md-linear-progress-track-height: 3px;
+        --md-linear-progress-active-indicator-height: 3px;
+      }
+
+      .preview-placeholder {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        color: #e2e6ee;
+        font-size: 13px;
+        padding: 40px 16px;
+      }
+
+      .preview-footer {
+        padding: 10px 14px;
+        border-top: 1px solid var(--md-sys-color-outline-variant);
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      .preview-frame-label {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--md-sys-color-on-surface-variant);
+        white-space: nowrap;
+      }
+
+      .preview-footer md-slider {
+        flex: 1;
+        min-width: 150px;
+      }
+
       .crop-stage {
         position: relative;
         padding: 8px;
@@ -782,6 +1232,18 @@ export class Setup extends LitElement {
         }
 
         .below-crop-actions md-outlined-button {
+          width: 100%;
+        }
+
+        .guide-link-btn {
+          margin-inline-start: -12px;
+        }
+
+        .compact-number {
+          width: 100%;
+        }
+
+        .inline-controls > md-outlined-select {
           width: 100%;
         }
       }
@@ -1167,7 +1629,13 @@ export class Setup extends LitElement {
                     <md-checkbox
                       id="stack-checkbox"
                       .checked="${this.stack}"
-                      @change="${(e) => { this.stack = e.target.checked; }}"
+                      @change="${(e) => {
+                        this.stack = e.target.checked;
+                        if (!this.stack) {
+                          this._cancelEffectPreview();
+                          this.previewLoading = false;
+                        }
+                      }}"
                     ></md-checkbox>
                     <div>
                       <div class="checkbox-title">Photo Stacking</div>
@@ -1179,79 +1647,324 @@ export class Setup extends LitElement {
 
                   ${this.stack
                     ? html`
-                        <div class="subpanel">
-                          <div class="subpanel-group">
-                            <p class="supporting-text">
-                              Frames to stack controls tail length (60 equals 1 second at 60 fps). Larger windows take longer to process.
-                            </p>
-                            <div class="inline-controls">
-                              <md-outlined-text-field
-                                class="compact-number"
-                                label="Frames to Stack"
-                                type="number"
-                                min="1"
-                                max="${this._maxStackWindow}"
-                                .value="${String(this.stackWindow)}"
-                                ?disabled="${this.stackAll}"
-                                ?error="${this._stackWindowInvalid}"
-                                error-text="Max ${this._maxStackWindow} for current range"
-                                @input="${(e) => { this.stackWindow = parseInt(e.target.value, 10) || 1; }}"
-                              ></md-outlined-text-field>
+                        ${(() => {
+                          const eff = this._selectedEffect;
+                          const kind = eff.controlKind;
+                          const estRam = this._estimatedEffectRamMB;
+                          const ramTooHigh = this._effectMemoryExceeded;
+                          const clampedPreviewFrame = Math.max(
+                            this.startFrame,
+                            Math.min(this.endFrame, this.previewFrame < 0 ? this._defaultPreviewFrame() : this.previewFrame)
+                          );
 
-                              <label class="checkbox-row centered">
-                                <md-checkbox
-                                  .checked="${this.stackAll}"
-                                  @change="${(e) => { this.stackAll = e.target.checked; }}"
-                                ></md-checkbox>
-                                <span class="checkbox-title">Stack All</span>
-                              </label>
+                          return html`
+                            <div class="subpanel">
+                              <!-- Effect Selector + Inline Description + Effects Guide Link -->
+                              <div class="subpanel-group">
+                                <md-outlined-select
+                                  id="effect-mode-select"
+                                  class="blend-select"
+                                  label="Stacking Effect"
+                                  .value="${this.stackMode}"
+                                  @change="${(e) => this._onSelectStackMode(e.target.value)}"
+                                >
+                                  ${STACKING_EFFECTS.map(
+                                    (item) => html`
+                                      <md-select-option value="${item.id}" ?selected="${this.stackMode === item.id}">
+                                        <div slot="headline">${item.label}</div>
+                                      </md-select-option>
+                                    `
+                                  )}
+                                </md-outlined-select>
+
+                                <div class="effect-help-bar">
+                                  <p class="supporting-text">${eff.shortDesc}</p>
+                                  <md-text-button
+                                    id="open-effects-guide"
+                                    class="guide-link-btn"
+                                    @click="${() => { this.guideOpen = true; }}"
+                                  >
+                                    <tq-icon slot="icon" name="help"></tq-icon>
+                                    Effects Guide
+                                  </md-text-button>
+                                </div>
+                              </div>
+
+                              <!-- Contextual Effect Controls -->
+                              ${kind === 'window_queue'
+                                ? html`
+                                    <div class="subpanel-group">
+                                      <p class="supporting-text">
+                                        Frames to stack controls trail length (60 equals 1 second at 60 fps). Larger windows take longer to process.
+                                      </p>
+                                      <div class="inline-controls">
+                                        <md-outlined-text-field
+                                          class="compact-number"
+                                          label="Frames to Stack"
+                                          type="number"
+                                          min="1"
+                                          max="${this._maxStackWindow}"
+                                          .value="${String(this.stackWindow)}"
+                                          ?disabled="${this.stackAll}"
+                                          ?error="${this._stackWindowInvalid}"
+                                          error-text="Range 1–${this._maxStackWindow}"
+                                          @input="${(e) => { this.stackWindow = parseInt(e.target.value, 10) || 1; }}"
+                                        ></md-outlined-text-field>
+
+                                        <label class="checkbox-row centered">
+                                          <md-checkbox
+                                            .checked="${this.stackAll}"
+                                            @change="${(e) => { this.stackAll = e.target.checked; }}"
+                                          ></md-checkbox>
+                                          <span class="checkbox-title">Stack All</span>
+                                        </label>
+                                      </div>
+                                    </div>
+
+                                    <div class="subpanel-group">
+                                      <p class="supporting-text">
+                                        Skip frames inside the stacking window to make gaps between trailed objects more pronounced.
+                                      </p>
+                                      <div class="inline-controls">
+                                        <md-outlined-text-field
+                                          class="compact-number"
+                                          label="Frame Skip"
+                                          type="number"
+                                          min="1"
+                                          max="${maxStackSkip}"
+                                          .value="${String(this.stackSkipCount)}"
+                                          ?disabled="${!this.stackSkip || this.stackAll}"
+                                          @input="${(e) => { this.stackSkipCount = parseInt(e.target.value, 10) || 1; }}"
+                                        ></md-outlined-text-field>
+
+                                        <label class="checkbox-row centered">
+                                          <md-checkbox
+                                            .checked="${this.stackSkip}"
+                                            ?disabled="${this.stackAll}"
+                                            @change="${(e) => { this.stackSkip = e.target.checked; }}"
+                                          ></md-checkbox>
+                                          <span class="checkbox-title">Stack Frame Skip</span>
+                                        </label>
+                                      </div>
+                                    </div>
+                                  `
+                                : ''}
+
+                              ${kind === 'comet'
+                                ? html`
+                                    <div class="subpanel-group">
+                                      <p class="supporting-text">
+                                        Trail length controls how many frames it takes a moving trail to fade back into the scene.
+                                      </p>
+                                      <div class="inline-controls">
+                                        <md-outlined-text-field
+                                          class="compact-number"
+                                          label="Trail Length (frames)"
+                                          type="number"
+                                          min="2"
+                                          max="${this._maxStackWindow}"
+                                          .value="${String(this.stackWindow)}"
+                                          ?error="${this._stackWindowInvalid}"
+                                          error-text="Range 2–${this._maxStackWindow}"
+                                          @input="${(e) => { this.stackWindow = parseInt(e.target.value, 10) || 2; }}"
+                                        ></md-outlined-text-field>
+
+                                        <md-outlined-select
+                                          label="Tail Falloff"
+                                          style="min-width: 220px; flex: 1;"
+                                          .value="${String(this.cometFalloff)}"
+                                          @change="${(e) => { this.cometFalloff = parseInt(e.target.value, 10) || 0; }}"
+                                        >
+                                          ${FALLOFF_OPTIONS.map(
+                                            (opt) => html`
+                                              <md-select-option
+                                                value="${String(opt.value)}"
+                                                ?selected="${this.cometFalloff === opt.value}"
+                                              >
+                                                <div slot="headline">${opt.label}</div>
+                                              </md-select-option>
+                                            `
+                                          )}
+                                        </md-outlined-select>
+                                      </div>
+                                    </div>
+                                  `
+                                : ''}
+
+                              ${kind === 'motion_blur'
+                                ? html`
+                                    <div class="subpanel-group">
+                                      <p class="supporting-text">
+                                        Try 6–15 frames to smooth choppy clouds or water, or 20–40 frames for dreamy long-exposure blur.
+                                      </p>
+                                      <div class="inline-controls">
+                                        <md-outlined-text-field
+                                          class="compact-number"
+                                          label="Blur Strength (frames)"
+                                          type="number"
+                                          min="2"
+                                          max="${this._maxStackWindow}"
+                                          .value="${String(this.stackWindow)}"
+                                          ?error="${this._stackWindowInvalid}"
+                                          error-text="Range 2–${this._maxStackWindow}"
+                                          @input="${(e) => { this.stackWindow = parseInt(e.target.value, 10) || 2; }}"
+                                        ></md-outlined-text-field>
+                                      </div>
+                                    </div>
+                                  `
+                                : ''}
+
+                              ${kind === 'crowd_eraser'
+                                ? html`
+                                    <div class="subpanel-group">
+                                      <p class="supporting-text">
+                                        Stronger persistence removes slower crowds and busy traffic; Faster adapts more quickly to shifting clouds and light.
+                                      </p>
+                                      <md-outlined-select
+                                        class="blend-select"
+                                        label="Eraser Strength"
+                                        .value="${String(this.eraserPersistence)}"
+                                        @change="${(e) => { this.eraserPersistence = parseInt(e.target.value, 10) || 2; }}"
+                                      >
+                                        ${ERASER_OPTIONS.map(
+                                          (opt) => html`
+                                            <md-select-option
+                                              value="${String(opt.value)}"
+                                              ?selected="${this.eraserPersistence === opt.value}"
+                                            >
+                                              <div slot="headline">${opt.label}</div>
+                                            </md-select-option>
+                                          `
+                                        )}
+                                      </md-outlined-select>
+                                    </div>
+                                  `
+                                : ''}
+
+                              ${ramTooHigh
+                                ? html`
+                                    <div class="ram-warning" role="alert">
+                                      <div class="ram-warning-text">
+                                        <tq-icon name="warning"></tq-icon>
+                                        <span>
+                                          This frame window is too large for this output resolution.
+                                          Try a smaller window${this.stackMode === 'motion_blur_avg' ? ', or switch to Smooth ND which works at any length.' : '.'}
+                                        </span>
+                                      </div>
+                                      ${this.stackMode === 'motion_blur_avg'
+                                        ? html`
+                                            <md-outlined-button
+                                              @click="${() => this._onSelectStackMode('motion_blur_ema')}"
+                                            >
+                                              Switch to Smooth ND
+                                            </md-outlined-button>
+                                          `
+                                        : ''}
+                                    </div>
+                                  `
+                                : ''}
+
+                              <!-- Sub-Second Live Effect Preview -->
+                              <div class="preview-section">
+                                <div class="preview-toolbar">
+                                  <div class="preview-toolbar-left">
+                                    <md-filled-tonal-button
+                                      id="preview-effect-button"
+                                      @click="${this._toggleEffectPreview}"
+                                    >
+                                      <tq-icon slot="icon" name="${this.previewOpen ? 'visibility_off' : 'visibility'}"></tq-icon>
+                                      ${this.previewOpen ? 'Hide Preview' : 'Preview Effect'}
+                                    </md-filled-tonal-button>
+
+                                    ${this.previewOpen
+                                      ? html`
+                                          <div class="compare-segment" role="group" aria-label="Preview comparison">
+                                            <button
+                                              type="button"
+                                              class="compare-btn ${!this.previewCompareOriginal ? 'active' : ''}"
+                                              @click="${() => { this.previewCompareOriginal = false; }}"
+                                            >
+                                              ${!this.previewCompareOriginal ? html`<tq-icon name="check"></tq-icon>` : ''}
+                                              Effect
+                                            </button>
+                                            <button
+                                              type="button"
+                                              class="compare-btn ${this.previewCompareOriginal ? 'active' : ''}"
+                                              @click="${() => { this.previewCompareOriginal = true; }}"
+                                            >
+                                              ${this.previewCompareOriginal ? html`<tq-icon name="check"></tq-icon>` : ''}
+                                              Original
+                                            </button>
+                                          </div>
+                                        `
+                                      : ''}
+                                  </div>
+
+                                  ${this.previewOpen && this.previewMeta
+                                    ? html`
+                                        <span class="preview-meta-pill">
+                                          ${this.previewCompareOriginal ? 'Original' : eff.shortLabel} · Frame ${this.previewMeta.frame}
+                                        </span>
+                                      `
+                                    : ''}
+                                </div>
+
+                                ${this.previewOpen
+                                  ? html`
+                                      <div class="preview-card">
+                                        <div class="preview-viewport ${!this.previewUrl ? 'is-empty' : ''}">
+                                          ${this.previewLoading
+                                            ? html`<md-linear-progress class="preview-progress" indeterminate></md-linear-progress>`
+                                            : ''}
+
+                                          ${this.previewUrl
+                                            ? html`
+                                                <img
+                                                  src="${this.previewUrl}"
+                                                  alt="${this.previewCompareOriginal ? 'Original frame preview' : `${eff.label} preview`}"
+                                                  class="${this.previewLoading ? 'is-refreshing' : ''}"
+                                                >
+                                              `
+                                            : html`
+                                                <div class="preview-placeholder">
+                                                  <md-circular-progress indeterminate></md-circular-progress>
+                                                  <span>Rendering fast preview…</span>
+                                                </div>
+                                              `}
+                                        </div>
+
+                                        ${this.previewError
+                                          ? html`
+                                              <div class="error-banner" style="border-radius: 0;">
+                                                <tq-icon name="error"></tq-icon>
+                                                <span>${this.previewError}</span>
+                                              </div>
+                                            `
+                                          : ''}
+
+                                        ${this.endFrame > this.startFrame
+                                          ? html`
+                                              <div class="preview-footer">
+                                                <span class="preview-frame-label">Preview Frame: ${clampedPreviewFrame}</span>
+                                                <md-slider
+                                                  aria-label="Preview Frame"
+                                                  min="${this.startFrame}"
+                                                  max="${this.endFrame}"
+                                                  step="1"
+                                                  labeled
+                                                  .value="${clampedPreviewFrame}"
+                                                  @input="${(e) => { this.previewFrame = parseInt(e.target.value, 10) || this.startFrame; }}"
+                                                ></md-slider>
+                                              </div>
+                                            `
+                                          : ''}
+                                      </div>
+                                    `
+                                  : ''}
+                              </div>
                             </div>
-                          </div>
-
-                          <div class="subpanel-group">
-                            <p class="supporting-text">
-                              Skip frames inside the stacking window to make gaps between trailed objects more pronounced.
-                            </p>
-                            <div class="inline-controls">
-                              <md-outlined-text-field
-                                class="compact-number"
-                                label="Frame Skip"
-                                type="number"
-                                min="1"
-                                max="${maxStackSkip}"
-                                .value="${String(this.stackSkipCount)}"
-                                ?disabled="${!this.stackSkip || this.stackAll}"
-                                @input="${(e) => { this.stackSkipCount = parseInt(e.target.value, 10) || 1; }}"
-                              ></md-outlined-text-field>
-
-                              <label class="checkbox-row centered">
-                                <md-checkbox
-                                  .checked="${this.stackSkip}"
-                                  ?disabled="${this.stackAll}"
-                                  @change="${(e) => { this.stackSkip = e.target.checked; }}"
-                                ></md-checkbox>
-                                <span class="checkbox-title">Stack Frame Skip</span>
-                              </label>
-                            </div>
-                          </div>
-
-                          <div class="subpanel-group">
-                            <md-outlined-select
-                              class="blend-select"
-                              label="Blending Mode"
-                              supporting-text="Lighten highlights bright trails (stars, lights); Darken preserves dark motion."
-                              .value="${this.stackMode}"
-                              @change="${(e) => { this.stackMode = e.target.value; }}"
-                            >
-                              <md-select-option value="lighten" ?selected="${this.stackMode === 'lighten'}">
-                                <div slot="headline">Lighten</div>
-                              </md-select-option>
-                              <md-select-option value="darken" ?selected="${this.stackMode === 'darken'}">
-                                <div slot="headline">Darken</div>
-                              </md-select-option>
-                            </md-outlined-select>
-                          </div>
-                        </div>
+                          `;
+                        })()}
                       `
                     : ''}
                 </div>
@@ -1364,17 +2077,23 @@ export class Setup extends LitElement {
               : ''}
 
             ${this.stack && !this.renameOnly
-              ? html`
-                  <div class="summary-row">
-                    <span class="summary-row-label">Photo Stacking</span>
-                    <span class="summary-row-value">
-                      ${this.stackAll ? 'Stack all' : `${this.stackWindow} frames`} · ${this.stackMode === 'darken' ? 'Darken' : 'Lighten'}
-                    </span>
-                    ${this.stackSkip && !this.stackAll
-                      ? html`<span class="summary-row-sub">Stack frame skip: ${this.stackSkipCount}</span>`
-                      : ''}
-                  </div>
-                `
+              ? (() => {
+                  const summary = formatEffectSummary(this.stackMode, {
+                    stackWindow: this.stackWindow,
+                    stackAll: this.stackAll,
+                    stackSkip: this.stackSkip,
+                    stackSkipCount: this.stackSkipCount,
+                    falloff: this.cometFalloff,
+                    persistence: this.eraserPersistence,
+                  });
+                  return html`
+                    <div class="summary-row">
+                      <span class="summary-row-label">Photo Stacking</span>
+                      <span class="summary-row-value">${summary.primary}</span>
+                      ${summary.sub ? html`<span class="summary-row-sub">${summary.sub}</span>` : ''}
+                    </div>
+                  `;
+                })()
               : ''}
 
             ${this.profileCPU || this.profileMem
@@ -1403,7 +2122,7 @@ export class Setup extends LitElement {
           <div class="sidebar-actions">
             <md-filled-button
               id="add-button"
-              ?disabled="${this.submitting || this._filenameInvalid}"
+              ?disabled="${this.submitting || this._filenameInvalid || this._stackWindowInvalid || this._effectMemoryExceeded}"
               @click="${this._onSubmit}"
             >
               <tq-icon slot="icon" name="playlist_add"></tq-icon>
@@ -1417,6 +2136,16 @@ export class Setup extends LitElement {
           </div>
         </aside>
       </div>
+
+      <tq-effects-guide
+        .open="${this.guideOpen}"
+        .selectedId="${this.stackMode}"
+        @closed="${() => { this.guideOpen = false; }}"
+        @tq-select-effect="${(e) => {
+          this.guideOpen = false;
+          this._onSelectStackMode(e.detail.id);
+        }}"
+      ></tq-effects-guide>
     `;
   }
 }

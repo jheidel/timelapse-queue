@@ -16,6 +16,7 @@ type ConvertOptions struct {
 	StackWindow            int
 	StackSkipCount         int
 	StackMode              string
+	EffectParams           map[string]float64
 	RenameOnly             bool
 }
 
