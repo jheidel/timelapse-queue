@@ -30,9 +30,15 @@ What makes the desktop app convenient:
 - **Background tray processing:** Closing the window minimizes Timelapse Queue to your system tray (menu bar on macOS) so queued timelapses keep rendering in the background, with live progress in the tray menu and desktop notifications when renders finish.
 - **One-click video opening:** Finished `.mp4` files open directly in your default video player (plus **Show in Folder** in the row `⋮` menu).
 
-> **First-run note (unsigned builds):** Desktop installers are currently unsigned.
-> - **Windows:** If SmartScreen appears, click **More info → Run anyway**.
-> - **macOS:** Right-click the app in Applications and choose **Open** (or run `xattr -cr "/Applications/Timelapse Queue.app"` once in Terminal).
+> **First-run note (unsigned builds):**
+> - **macOS:** macOS builds are intentionally unsigned because Apple requires a paid ($99/year) Apple Developer subscription to sign and notarize apps. On first launch, right-click **Timelapse Queue** in Applications and choose **Open** (or run `xattr -cr "/Applications/Timelapse Queue.app"` once in Terminal).
+> - **Windows:** Until Windows code signing is enabled, SmartScreen may show a warning on first launch — click **More info → Run anyway**.
+
+### Privacy & Code Signing Policy
+
+- **Privacy:** Timelapse Queue runs 100% locally on your machine (or your own Docker server). It does not collect analytics, telemetry, or crash reports, and never sends your photos, videos, or usage data to any external network service.
+- **Maintainer roles:** Source commits, reviews, and release approvals are maintained by the repository owner ([@jheidel](https://github.com/jheidel)).
+- **Integrity:** Official desktop releases are built automatically from this public repository via [GitHub Actions](https://github.com/jheidel/timelapse-queue/actions/workflows/release.yml) and include `SHA256SUMS.txt` checksums.
 
 ### Docker Server (Advanced: NAS & Offloading Heavyweight Rendering)
 
