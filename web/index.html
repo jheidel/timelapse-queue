@@ -37,10 +37,14 @@
     <meta name="msapplication-tap-highlight" content="no">
 
     <script>
-      // Load and register pre-caching Service Worker
+      // Unregister any previously installed service worker so backend routes
+      // (e.g. /log, /image) are not intercepted by an SPA fallback.
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', function() {
-          navigator.serviceWorker.register('service-worker.js', {
+          navigator.serviceWorker.getRegistrations().then(function(registrations) {
+            registrations.forEach(function(registration) {
+              registration.unregister();
+            });
           });
         });
       }

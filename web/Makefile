@@ -6,7 +6,7 @@ deps:
 	yarn install
 
 build:
-	polymer build --preset es6-unbundled --name default
+	polymer build
 
 clean:
 	rm -r -f build

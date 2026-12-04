@@ -98,7 +98,7 @@ class Queue extends PolymerElement {
                     <paper-button class="remove-button" data-jobid$="[[item.ID]]" data-url="/queue-remove" data-opname="remove" on-tap="onOp_" raised>Remove</paper-button>
                 </div>
                 <div hidden$="[[!item.LogPath]]">
-                  <a href="/log?path=[[item.ImagePath]]&name=[[item.LogPath]]" target="_blank">Log</a>
+                  <a href="[[logUrl_(item.ImagePath, item.LogPath)]]" target="_blank">Log</a>
                 </div>
               </div>
             </div>
@@ -115,6 +115,10 @@ class Queue extends PolymerElement {
 
   isEmpty_(q) {
     return !q || q.length == 0;
+  }
+
+  logUrl_(path, name) {
+    return '/log?path=' + encodeURIComponent(path || '') + '&name=' + encodeURIComponent(name || '');
   }
 
   ready() {
