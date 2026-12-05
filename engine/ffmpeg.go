@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"timelapse-queue/filebrowse"
@@ -105,6 +106,10 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 	opts := config.GetConvertOptions()
 
 	ctx, cancelf := context.WithCancel(pctx)
+	var bgWg sync.WaitGroup
+	// LIFO defer order: cancel ctx first so helper goroutines exit, then wait for
+	// them to finish before returning (and before Convert closes logf / progress).
+	defer bgWg.Wait()
 	defer cancelf()
 
 	outp, err := config.GetOutputProfile()
@@ -155,14 +160,37 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 
 	// Pull a sample image from the stream (to build config)
 	var sample *image.RGBA
+	var ok bool
 	sampleDeadline := time.NewTimer(frameDeadline)
 	select {
-	case sample = <-imagec:
+	case sample, ok = <-imagec:
 		sampleDeadline.Stop()
+		if !ok || sample == nil {
+			select {
+			case err := <-imerrc:
+				if err != nil {
+					dualErrorf("Failed to fetch a sample image: %v", err)
+					return err
+				}
+			default:
+			}
+			dualErrorf("No frames decoded from input timelapse")
+			return fmt.Errorf("no frames decoded from input timelapse")
+		}
 	case err := <-imerrc:
 		sampleDeadline.Stop()
-		dualErrorf("Failed to fetch a sample image: %v", err)
-		return err
+		if err != nil {
+			dualErrorf("Failed to fetch a sample image: %v", err)
+			return err
+		}
+		sample, ok = <-imagec
+		if !ok || sample == nil {
+			dualErrorf("No frames decoded from input timelapse")
+			return fmt.Errorf("no frames decoded from input timelapse")
+		}
+	case <-ctx.Done():
+		sampleDeadline.Stop()
+		return ctx.Err()
 	case <-sampleDeadline.C:
 		dualErrorf("Deadline exceeded fetching sample image")
 		return fmt.Errorf("deadline exceeded fetching sample")
@@ -170,24 +198,45 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 
 	// Watch for future errors on the input channel. Any errors here should abort
 	// ffmpeg (by context cancelation).
+	bgWg.Add(1)
 	go func() {
-		err := <-imerrc
-		if err != nil {
-			dualErrorf("Error reading image: %v", err)
-			cancelf() // Abort ffmpeg.
+		defer bgWg.Done()
+		select {
+		case err, ok := <-imerrc:
+			if ok && err != nil {
+				dualErrorf("Error reading image: %v", err)
+				cancelf() // Abort ffmpeg.
+			}
+		case <-ctx.Done():
 		}
 	}()
 
 	// Monitor for cases where FFmpeg becomes non-responsive (stops sending
-	// status updates). If so, abort ffmpeg to allow the queue to progress.
-	watchdog := time.NewTimer(watchdogDuration)
-	defer watchdog.Stop()
+	// status updates). The watchdog timer is owned exclusively by this goroutine
+	// and petted via petc to avoid concurrent Stop/Reset races.
+	petc := make(chan struct{}, 1)
+	bgWg.Add(1)
 	go func() {
-		select {
-		case <-watchdog.C:
-			dualErrorf("Watchdog expiration: FFmpeg non-responsive after %v, cancelling", watchdogDuration)
-			cancelf()
-		case <-ctx.Done():
+		defer bgWg.Done()
+		watchdog := time.NewTimer(watchdogDuration)
+		defer watchdog.Stop()
+		for {
+			select {
+			case <-watchdog.C:
+				dualErrorf("Watchdog expiration: FFmpeg non-responsive after %v, cancelling", watchdogDuration)
+				cancelf()
+				return
+			case <-petc:
+				if !watchdog.Stop() {
+					select {
+					case <-watchdog.C:
+					default:
+					}
+				}
+				watchdog.Reset(watchdogDuration)
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
 
@@ -229,42 +278,53 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 
 	cmd := exec.Command(util.LocateFFmpegOrDie(), args...)
 	configureFFmpegCmd(cmd)
-	r, err := cmd.StderrPipe()
+	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		return err
 	}
-	stderr := bufio.NewScanner(r)
-	stderr.Split(scanLines)
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	pin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
 
+	logger.Infof("Starting job: %+v", spew.Sdump(config))
+	logger.Infof("Running FFmpeg with args: %v", args)
+
+	if err := cmd.Start(); err != nil {
+		dualErrorf("Failed to start FFmpeg subprocess: %v", err)
+		return err
+	}
+
+	// Drain stdout and stderr completely before calling cmd.Wait() (required by
+	// os/exec so Wait never closes pipes concurrently with Scanner reads, and so
+	// no progress/logger writes occur after ConvertFFMpeg returns).
+	var ioWg sync.WaitGroup
+
+	stderr := bufio.NewScanner(stderrPipe)
+	stderr.Split(scanLines)
+	ioWg.Add(1)
 	go func() {
-		for {
-			if ok := stderr.Scan(); !ok {
-				if err := stderr.Err(); err != nil {
-					dualErrorf("Error scanning stderr: %v", err)
-				}
-				logger.Info("FFMPEG stderr channel closed.")
-				return
-			}
+		defer ioWg.Done()
+		for stderr.Scan() {
 			if s := strings.TrimSpace(stderr.Text()); s != "" {
 				logger.Info(s)
 			}
 		}
+		if err := stderr.Err(); err != nil {
+			dualErrorf("Error scanning stderr: %v", err)
+		}
+		logger.Info("FFMPEG stderr channel closed.")
 	}()
 
-	r, err = cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	stdout := bufio.NewScanner(r)
+	stdout := bufio.NewScanner(stdoutPipe)
+	ioWg.Add(1)
 	go func() {
-		for {
-			if ok := stdout.Scan(); !ok {
-				if err := stdout.Err(); err != nil {
-					dualErrorf("Error scanning stdout: %v", err)
-				}
-				logger.Info("FFMPEG stdout channel closed.")
-				return
-			}
+		defer ioWg.Done()
+		for stdout.Scan() {
 			l := stdout.Text()
 
 			m := progressRE.FindStringSubmatch(l)
@@ -290,18 +350,22 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 			select {
 			case progress <- pct:
 			case <-ctx.Done():
-				return
 			}
-			watchdog.Reset(watchdogDuration) // pet
+			select {
+			case petc <- struct{}{}:
+			default:
+			}
 		}
+		if err := stdout.Err(); err != nil {
+			dualErrorf("Error scanning stdout: %v", err)
+		}
+		logger.Info("FFMPEG stdout channel closed.")
 	}()
 
 	// Stream images to ffmpeg.
-	pin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
+	bgWg.Add(1)
 	go func() {
+		defer bgWg.Done()
 		defer pin.Close()
 		imgWriter := newImageWriter(pin)
 		// Make sure to include the sample image we took earlier.
@@ -314,6 +378,14 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 		for {
 			deadline := time.NewTimer(frameDeadline)
 			select {
+			case <-ctx.Done():
+				if !deadline.Stop() {
+					select {
+					case <-deadline.C:
+					default:
+					}
+				}
+				return
 			case <-deadline.C:
 				dualErrorf("Deadline exceeded waiting for next frame")
 
@@ -354,21 +426,20 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 		}
 	}()
 
-	logger.Infof("Starting job: %+v", spew.Sdump(config))
-	logger.Infof("Running FFmpeg with args: %v", args)
-
-	if err := cmd.Start(); err != nil {
-		dualErrorf("Failed to start FFmpeg subprocess")
-		return err
-	}
-
-	errc := make(chan error)
+	errc := make(chan error, 1)
 	go func() {
+		ioWg.Wait()
 		errc <- cmd.Wait()
 	}()
 
 	donec := ctx.Done()
+	var killTimer *time.Timer
 	var killc <-chan time.Time
+	defer func() {
+		if killTimer != nil {
+			killTimer.Stop()
+		}
+	}()
 
 	for {
 		select {
@@ -385,15 +456,15 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 			logger.Warnf("Context cancel (%v), aborting FFmpeg", ctx.Err())
 			if err := interruptFFmpegCmd(cmd); err != nil {
 				log.Infof("Failed to signal FFmpeg for context cancel: %v", err)
-				return err
 			}
-			killc = time.After(2 * time.Minute)
+			killTimer = time.NewTimer(2 * time.Minute)
+			killc = killTimer.C
 		case <-killc:
+			killc = nil
 			log.Warnf("FFmpeg cancel taking too long, sending SIGKILL")
 			logger.Warnf("FFmpeg cancel taking too long, sending SIGKILL")
 			if err := cmd.Process.Signal(os.Kill); err != nil {
 				log.Infof("Failed to SIGKILL FFmpeg: %v", err)
-				return err
 			}
 		}
 	}

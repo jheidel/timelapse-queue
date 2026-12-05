@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"timelapse-queue/filebrowse"
@@ -88,6 +89,9 @@ type JobQueue struct {
 	deletec         chan *jobOp
 	retryc          chan *jobOp
 	removeFinishedc chan chan error
+
+	stateMu   sync.Mutex
+	stateSubs map[chan struct{}]struct{}
 }
 
 func NewJobQueue() *JobQueue {
@@ -150,6 +154,34 @@ func NewJobQueueWithStore(store *JobStore, browser *filebrowse.FileBrowser) (*Jo
 	}
 
 	return q, nil
+}
+
+// SubscribeState returns a channel signaled whenever any job in the queue is
+// added, removed, or changes state, along with an unsubscribe cleanup function.
+func (q *JobQueue) SubscribeState() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	q.stateMu.Lock()
+	if q.stateSubs == nil {
+		q.stateSubs = make(map[chan struct{}]struct{})
+	}
+	q.stateSubs[ch] = struct{}{}
+	q.stateMu.Unlock()
+	return ch, func() {
+		q.stateMu.Lock()
+		delete(q.stateSubs, ch)
+		q.stateMu.Unlock()
+	}
+}
+
+func (q *JobQueue) notifyStateChange() {
+	q.stateMu.Lock()
+	for ch := range q.stateSubs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	q.stateMu.Unlock()
 }
 
 type jobOp struct {
@@ -286,6 +318,7 @@ func (q *JobQueue) deleteJobFiles(ID int) error {
 			}
 		}
 		q.Queue = append(q.Queue[0:i], q.Queue[i+1:]...)
+		q.notifyStateChange()
 		return nil
 	}
 	return fmt.Errorf("job %v not found in queue", ID)
@@ -303,6 +336,7 @@ func (q *JobQueue) removeJob(ID int) error {
 				}
 			}
 			q.Queue = append(q.Queue[0:i], q.Queue[i+1:]...)
+			q.notifyStateChange()
 			return nil
 		}
 	}
@@ -322,6 +356,7 @@ func (q *JobQueue) removeFinishedJobs() error {
 		}
 	}
 	q.Queue = remaining
+	q.notifyStateChange()
 	return nil
 }
 
@@ -342,6 +377,7 @@ func (q *JobQueue) cancelJob(ID int) error {
 	j.cancelf = nil
 	j.State = StateCancel
 	q.persistJob(j)
+	q.notifyStateChange()
 	return nil
 }
 
@@ -396,6 +432,7 @@ func (q *JobQueue) retryJob(ctx context.Context, ID int) error {
 	j.stop = time.Time{}
 	j.ElapsedString = ""
 	q.persistJob(j)
+	q.notifyStateChange()
 
 	q.maybeStartNext(ctx)
 	return nil
@@ -420,6 +457,7 @@ func (q *JobQueue) maybeStartNext(ctx context.Context) {
 				j.State = StateFailed
 				j.stop = time.Now()
 				q.persistJob(j)
+				q.notifyStateChange()
 				continue
 			}
 		}
@@ -441,6 +479,7 @@ func (q *JobQueue) maybeStartNext(ctx context.Context) {
 			donec <- q.convertFn(jobCtx, job.Config, job.Timelapse, progressc)
 		}(j, q.jobprogressc, q.jobdonec)
 		q.current = j
+		q.notifyStateChange()
 		log.Infof("job %d started", j.ID)
 	}
 }
@@ -459,6 +498,7 @@ func (q *JobQueue) markJobDone(err error) {
 	q.jobdonec = nil
 	q.jobprogressc = nil
 	q.current = nil
+	q.notifyStateChange()
 
 	log.Infof("job %d completed (%s)", j.ID, j.State)
 
@@ -548,6 +588,7 @@ func (q *JobQueue) Loop(ctx context.Context) {
 			}
 			q.Queue = append(q.Queue, j)
 			log.Infof("new job %d added to queue", j.ID)
+			q.notifyStateChange()
 			q.maybeStartNext(ctx)
 		case t := <-q.cancelc:
 			log.Infof("issue cancel of job %d", t.ID)
@@ -610,6 +651,7 @@ func (q *JobQueue) Loop(ctx context.Context) {
 				q.current.stop = time.Now()
 				q.persistJob(q.current)
 				q.current = nil
+				q.notifyStateChange()
 			}
 			return
 		}

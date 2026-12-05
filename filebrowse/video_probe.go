@@ -23,6 +23,9 @@ const (
 	videoProbeTimeout  = 8 * time.Second
 	videoProbeCacheTTL = 30 * time.Minute
 	videoNegCacheTTL   = 15 * time.Second
+	// Any valid video container header exceeds 64 bytes; reject empty/tiny stub
+	// files immediately without spawning FFmpeg.
+	minValidVideoBytes = 64
 )
 
 var (
@@ -212,10 +215,12 @@ func normalizeRightAngle(deg float64) int {
 
 func (f *FileBrowser) probeVideo(ctx context.Context, absPath string, fileSize, modTimeNano int64) (*VideoMeta, error) {
 	if fileSize == 0 && modTimeNano == 0 {
-		if info, err := os.Stat(absPath); err == nil {
-			fileSize = info.Size()
-			modTimeNano = info.ModTime().UnixNano()
+		info, err := os.Stat(absPath)
+		if err != nil {
+			return nil, err
 		}
+		fileSize = info.Size()
+		modTimeNano = info.ModTime().UnixNano()
 	}
 	key := videoProbeCacheKey(absPath, fileSize, modTimeNano)
 	if f != nil && f.videoProbeCache != nil {
@@ -223,6 +228,13 @@ func (f *FileBrowser) probeVideo(ctx context.Context, absPath string, fileSize, 
 			entry := cached.(videoProbeCacheEntry)
 			return entry.meta, entry.err
 		}
+	}
+	if fileSize < minValidVideoBytes {
+		err := errors.New("video file too small")
+		if f != nil && f.videoProbeCache != nil {
+			f.videoProbeCache.Set(key, videoProbeCacheEntry{err: err}, videoNegCacheTTL)
+		}
+		return nil, err
 	}
 
 	ffmpegBin, err := util.LocateFFmpeg()

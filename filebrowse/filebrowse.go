@@ -30,9 +30,14 @@ const (
 	// maxVideoProbeWorkers bounds concurrent FFmpeg metadata probes during Browse.
 	maxVideoProbeWorkers = 4
 
-	// browseProbeBudget caps total time spent probing uncached videos in a single
-	// /filebrowser request so folders with dozens of videos still open quickly.
-	browseProbeBudget = 1500 * time.Millisecond
+	// defaultBrowseProbeBudget caps total time spent probing uncached videos in a
+	// single /filebrowser request so folders with dozens of videos still open quickly.
+	defaultBrowseProbeBudget = 5 * time.Second
+
+	// defaultChildProbeBudget caps per-subfolder video probing during 1-level
+	// parent directory peeking. Generous enough for cold FFmpeg startup while
+	// still bounding slow NAS/HDD directories.
+	defaultChildProbeBudget = 3 * time.Second
 )
 
 var (
@@ -60,6 +65,11 @@ type FileBrowser struct {
 	// OpenPathPrefix is an optional client-visible display prefix for Root
 	// (e.g. "Z:\" or "/media/timelapses/").
 	OpenPathPrefix string
+
+	// BrowseProbeBudget and ChildProbeBudget optionally override the default
+	// video probing time budgets when set to positive durations.
+	BrowseProbeBudget time.Duration
+	ChildProbeBudget  time.Duration
 
 	// listCache is the cache used for (possibly expensive) file list operations
 	listCache *cache.Cache
@@ -605,6 +615,20 @@ func (f *FileBrowser) probeVideosWithBudget(ctx context.Context, videos []*Video
 	return out
 }
 
+func (f *FileBrowser) browseProbeBudget() time.Duration {
+	if f != nil && f.BrowseProbeBudget > 0 {
+		return f.BrowseProbeBudget
+	}
+	return defaultBrowseProbeBudget
+}
+
+func (f *FileBrowser) childProbeBudget() time.Duration {
+	if f != nil && f.ChildProbeBudget > 0 {
+		return f.ChildProbeBudget
+	}
+	return defaultChildProbeBudget
+}
+
 // listPath lists a directory and peeks one level into each direct subdirectory
 // so single-sequence and single-video folders can be previewed from the parent view.
 func (f *FileBrowser) listPath(ctx context.Context, p string) (*Response, error) {
@@ -614,7 +638,7 @@ func (f *FileBrowser) listPath(ctx context.Context, p string) (*Response, error)
 	}
 
 	if len(r.Videos) > 0 {
-		r.Videos = f.probeVideosWithBudget(ctx, r.Videos, browseProbeBudget)
+		r.Videos = f.probeVideosWithBudget(ctx, r.Videos, f.browseProbeBudget())
 	}
 
 	if len(r.Dirs) == 0 {
@@ -669,7 +693,7 @@ func (f *FileBrowser) listPath(ctx context.Context, p string) (*Response, error)
 				}
 			}
 			if len(sourceVideos) > 0 {
-				sourceVideos = f.probeVideosWithBudget(ctx, sourceVideos, 500*time.Millisecond)
+				sourceVideos = f.probeVideosWithBudget(ctx, sourceVideos, f.childProbeBudget())
 			}
 
 			d.TimelapseCount = len(child.Timelapses)

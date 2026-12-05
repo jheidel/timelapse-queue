@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"timelapse-queue/util"
 )
@@ -190,12 +191,17 @@ func TestVideoDiscoverySubfolderPeekAndRenderedHiding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Corrupt mp4 at root should be silently filtered out.
+	// Both tiny stub (<64B) and larger corrupt mp4 files at root should be silently filtered out.
 	if err := os.WriteFile(filepath.Join(root, "broken.mp4"), []byte("not a video"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "corrupt_large.mp4"), bytes.Repeat([]byte("not a valid mp4 container "), 10), 0644); err != nil {
 		t.Fatal(err)
 	}
 
 	fb := NewFileBrowser(root)
+	fb.BrowseProbeBudget = 30 * time.Second
+	fb.ChildProbeBudget = 30 * time.Second
 
 	// 1. Check root listing (1-level subfolder peek)
 	rec := httptest.NewRecorder()

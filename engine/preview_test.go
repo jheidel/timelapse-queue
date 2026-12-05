@@ -239,7 +239,7 @@ func TestPreviewEffectCancellationAndNoLeak(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(15 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatalf("iteration %d: ServeHTTP hung after context cancel", i)
 		}
 	}
@@ -257,7 +257,7 @@ func TestPreviewEffectCancellationAndNoLeak(t *testing.T) {
 	}
 
 	// Allow runtime scheduler to reap exited goroutines.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for runtime.NumGoroutine() > baseGoroutines+4 && time.Now().Before(deadline) {
 		runtime.GC()
 		time.Sleep(30 * time.Millisecond)

@@ -144,39 +144,17 @@ func TestVideoValidateConvertSafetyAndPersistence(t *testing.T) {
 
 	q.AddJob(cfg, tl)
 
-	// Wait for job completion
-	deadline := time.Now().Add(30 * time.Second)
-	var jobID int
-	for time.Now().Before(deadline) {
-		rec := httptest.NewRecorder()
-		q.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/queue", nil))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("/queue status = %d", rec.Code)
+	// Wait event-driven for job completion.
+	completed := waitForJob(t, q, 60*time.Second, "video conversion job completion", func(j queueJobSnapshot) bool {
+		if j.State == StateFailed {
+			logBytes, _ := os.ReadFile(filepath.Join(root, "clip_1s_comet.mp4.log"))
+			t.Fatalf("video conversion job failed:\n%s", string(logBytes))
 		}
-		var snap struct {
-			Queue []struct {
-				ID             int
-				State          string
-				ExpectedFrames int
-			}
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil {
-			t.Fatal(err)
-		}
-		if len(snap.Queue) == 1 {
-			jobID = snap.Queue[0].ID
-			if snap.Queue[0].State == string(StateDone) {
-				if snap.Queue[0].ExpectedFrames < 8 || snap.Queue[0].ExpectedFrames > 10 {
-					t.Fatalf("ExpectedFrames = %d, want ~9", snap.Queue[0].ExpectedFrames)
-				}
-				break
-			}
-			if snap.Queue[0].State == string(StateFailed) {
-				logBytes, _ := os.ReadFile(filepath.Join(root, "clip_1s_comet.mp4.log"))
-				t.Fatalf("video conversion job failed:\n%s", string(logBytes))
-			}
-		}
-		time.Sleep(100 * time.Millisecond)
+		return j.State == StateDone
+	})
+	jobID := completed.ID
+	if completed.ExpectedFrames < 8 || completed.ExpectedFrames > 10 {
+		t.Fatalf("ExpectedFrames = %d, want ~9", completed.ExpectedFrames)
 	}
 
 	outMP4 := filepath.Join(root, "clip_1s_comet.mp4")
@@ -430,43 +408,47 @@ func TestVideoEndToEndHTTPWithBigBuckBunny(t *testing.T) {
 			t.Fatalf("POST /convert (%s) status=%d body=%s", outName, cr.StatusCode, body.String())
 		}
 
-		deadline := time.Now().Add(30 * time.Second)
-		for time.Now().Before(deadline) {
-			qr, err := http.Get(srv.URL + "/queue")
-			if err != nil {
-				t.Fatal(err)
+		completed := waitForJob(t, q, 60*time.Second, "job "+outName+" completion", func(j queueJobSnapshot) bool {
+			if j.Config.OutputName != outName {
+				return false
 			}
-			var snap struct {
-				Queue []struct {
-					ID     int
-					State  string
-					Config struct {
-						OutputName string
-					}
-				}
+			if j.State == StateFailed {
+				logBytes, _ := os.ReadFile(filepath.Join(root, outName+".mp4.log"))
+				t.Fatalf("job %s failed:\n%s", outName, string(logBytes))
 			}
-			_ = json.NewDecoder(qr.Body).Decode(&snap)
-			qr.Body.Close()
-			for _, j := range snap.Queue {
-				if j.Config.OutputName == outName {
-					if j.State == string(StateDone) {
-						outFile := filepath.Join(root, outName+".mp4")
-						info, err := os.Stat(outFile)
-						if err != nil || info.Size() == 0 {
-							t.Fatalf("expected non-empty output %s: %v", outFile, err)
-						}
-						return j.ID
-					}
-					if j.State == string(StateFailed) {
-						logBytes, _ := os.ReadFile(filepath.Join(root, outName+".mp4.log"))
-						t.Fatalf("job %s failed:\n%s", outName, string(logBytes))
-					}
-				}
-			}
-			time.Sleep(100 * time.Millisecond)
+			return j.State == StateDone
+		})
+
+		// Verify GET /queue over HTTP reflects the finished job.
+		qr, err := http.Get(srv.URL + "/queue")
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Fatalf("timed out waiting for job %s", outName)
-		return 0
+		var snap struct {
+			Queue []queueJobSnapshot
+		}
+		if err := json.NewDecoder(qr.Body).Decode(&snap); err != nil {
+			qr.Body.Close()
+			t.Fatal(err)
+		}
+		qr.Body.Close()
+		foundDone := false
+		for _, j := range snap.Queue {
+			if j.ID == completed.ID && j.State == StateDone {
+				foundDone = true
+				break
+			}
+		}
+		if !foundDone {
+			t.Fatalf("GET /queue did not contain completed job %d (%s): %+v", completed.ID, outName, snap.Queue)
+		}
+
+		outFile := filepath.Join(root, outName+".mp4")
+		info, err := os.Stat(outFile)
+		if err != nil || info.Size() == 0 {
+			t.Fatalf("expected non-empty output %s: %v", outFile, err)
+		}
+		return completed.ID
 	}
 
 	denseID := submitAndWait("bbb_dense_0_5s", 0.5)

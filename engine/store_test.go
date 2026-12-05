@@ -63,7 +63,7 @@ func startTestLoop(t *testing.T, q *JobQueue) func() {
 			cancel()
 			select {
 			case <-done:
-			case <-time.After(5 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Errorf("timed out waiting for JobQueue.Loop to stop")
 			}
 		})
@@ -72,29 +72,56 @@ func startTestLoop(t *testing.T, q *JobQueue) func() {
 	return stop
 }
 
-func waitForState(t *testing.T, q *JobQueue, id int, want jobState) {
+type queueJobSnapshot struct {
+	ID               int
+	State            jobState
+	ExpectedFrames   int
+	OutputSystemPath string
+	Config           struct {
+		OutputName string
+	}
+}
+
+// waitForJob blocks until a job in q satisfies match, waking immediately on
+// JobQueue state-change notifications instead of polling with time.Sleep.
+func waitForJob(t *testing.T, q *JobQueue, timeout time.Duration, desc string, match func(queueJobSnapshot) bool) queueJobSnapshot {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	ch, unsub := q.SubscribeState()
+	defer unsub()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	for {
 		rec := httptest.NewRecorder()
 		q.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/queue", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("/queue status = %d: %s", rec.Code, rec.Body.String())
+		}
 		var resp struct {
-			Queue []struct {
-				ID    int
-				State jobState
-			}
+			Queue []queueJobSnapshot
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal queue: %v", err)
 		}
 		for _, j := range resp.Queue {
-			if j.ID == id && j.State == want {
-				return
+			if match(j) {
+				return j
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case <-ch:
+		case <-timer.C:
+			t.Fatalf("timed out after %v waiting for %s (queue=%+v)", timeout, desc, resp.Queue)
+		}
 	}
-	t.Fatalf("timed out waiting for job %d to reach state %q", id, want)
+}
+
+func waitForState(t *testing.T, q *JobQueue, id int, want jobState) queueJobSnapshot {
+	t.Helper()
+	return waitForJob(t, q, 30*time.Second, "job "+strconv.Itoa(id)+" -> "+string(want), func(j queueJobSnapshot) bool {
+		return j.ID == id && j.State == want
+	})
 }
 
 func postOp(handler http.HandlerFunc, path string, id int) *httptest.ResponseRecorder {

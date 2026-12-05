@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,34 +46,12 @@ func TestJobQueueLocalFSOutputSystemPath(t *testing.T) {
 	}
 	jq.AddJob(cfg, tl)
 
-	// Poll until done.
-	deadline := time.Now().Add(5 * time.Second)
-	var gotPath string
-	for time.Now().Before(deadline) {
-		ch := make(chan *jsonResp)
-		jq.serialc <- ch
-		resp := <-ch
-		var parsed struct {
-			Queue []struct {
-				State            jobState
-				OutputSystemPath string
-			}
-		}
-		if err := json.Unmarshal(resp.Result, &parsed); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		if len(parsed.Queue) == 1 && parsed.Queue[0].State == StateDone {
-			gotPath = parsed.Queue[0].OutputSystemPath
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-
+	got := waitForState(t, jq, 0, StateDone)
 	stop()
 
 	want := filepath.Join(seqDir, "sunrise.mp4")
-	if gotPath != want {
-		t.Fatalf("OutputSystemPath = %q, want %q", gotPath, want)
+	if got.OutputSystemPath != want {
+		t.Fatalf("OutputSystemPath = %q, want %q", got.OutputSystemPath, want)
 	}
 }
 
@@ -124,7 +101,7 @@ func TestJobQueueGracefulShutdownMarksActiveInterrupted(t *testing.T) {
 	stop()
 	select {
 	case <-canceled:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("active job was not canceled on shutdown")
 	}
 

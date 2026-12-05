@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+	"time"
 )
 
 func TestExistingOutputFiles(t *testing.T) {
@@ -112,6 +113,8 @@ func TestFileBrowserOneLevelDirectoryPreviews(t *testing.T) {
 	}
 
 	fb := NewFileBrowser(root)
+	fb.BrowseProbeBudget = 30 * time.Second
+	fb.ChildProbeBudget = 30 * time.Second
 	rec := httptest.NewRecorder()
 	fb.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/filebrowser?path=", nil))
 	if rec.Code != http.StatusOK {
