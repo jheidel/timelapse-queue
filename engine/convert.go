@@ -25,7 +25,11 @@ func Convert(ctx context.Context, config Config, timelapse filebrowse.ITimelapse
 	defer close(progress)
 	opts := config.GetConvertOptions()
 
-	profilepath := profile.ProfilePath(timelapse.GetOutputFullPath("profiles"))
+	profileDir, err := timelapse.GetOutputFullPathInDir(config.GetOutputDir(), "profiles")
+	if err != nil {
+		return err
+	}
+	profilepath := profile.ProfilePath(profileDir)
 	if opts.ProfileCPU {
 		defer profile.Start(profilepath).Stop()
 	}
@@ -33,7 +37,11 @@ func Convert(ctx context.Context, config Config, timelapse filebrowse.ITimelapse
 		defer profile.Start(profile.MemProfile, profilepath).Stop()
 	}
 
-	logf, err := os.Create(timelapse.GetOutputFullPath(config.GetDebugFilename()))
+	logPath, err := timelapse.GetOutputFullPathInDir(config.GetOutputDir(), config.GetDebugFilename())
+	if err != nil {
+		return err
+	}
+	logf, err := os.Create(logPath)
 	if err != nil {
 		return err
 	}

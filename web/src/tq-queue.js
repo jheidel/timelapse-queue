@@ -1198,9 +1198,16 @@ export class Queue extends LitElement {
         return sysPath.slice(0, idx + 1);
       }
     }
-    const imgPath = (target.ImagePath || '').replace(/\\/g, '/');
-    const slash = imgPath.lastIndexOf('/');
-    const relDir = slash >= 0 ? imgPath.slice(0, slash + 1) : '';
+    const customOutDir = (target.Config?.OutputDir || '').replace(/\\/g, '/').trim();
+    let relDir = '';
+    if (customOutDir) {
+      const cleanCustom = customOutDir === '.' || customOutDir === '/' ? '' : customOutDir.replace(/^\/+|\/+$/g, '');
+      relDir = cleanCustom ? `${cleanCustom}/` : '';
+    } else {
+      const imgPath = (target.ImagePath || '').replace(/\\/g, '/');
+      const slash = imgPath.lastIndexOf('/');
+      relDir = slash >= 0 ? imgPath.slice(0, slash + 1) : '';
+    }
     const prefix = this.openPathPrefix || '';
     if (prefix) {
       const isWin = prefix.includes('\\') || /^[A-Za-z]:/.test(prefix);
@@ -1582,6 +1589,13 @@ export class Queue extends LitElement {
                 return `${item.TimelapseName} · ${item.ExpectedFrames} ${unit}${intervalNote}`;
               })()}
             </div>
+            ${!isRename && item.Config?.OutputDir
+              ? html`
+                  <div class="job-meta">
+                    Saved to: ${item.Config.OutputDir === '.' ? '/' : `${item.Config.OutputDir.replace(/\/+$/, '')}/`}
+                  </div>
+                `
+              : ''}
           </div>
         </div>
 
@@ -1622,7 +1636,7 @@ export class Queue extends LitElement {
               ? html`
                   <md-text-button
                     class="log-button"
-                    href="${logUrl(item.ImagePath, item.LogPath)}"
+                    href="${logUrl(item.ImagePath, item.LogPath, item.Config?.OutputDir || '')}"
                     target="_blank"
                   >
                     <tq-icon slot="icon" name="description"></tq-icon>
@@ -1757,7 +1771,7 @@ export class Queue extends LitElement {
                     ${item.LogPath
                       ? html`
                           <md-menu-item
-                            href="${logUrl(item.ImagePath, item.LogPath)}"
+                            href="${logUrl(item.ImagePath, item.LogPath, item.Config?.OutputDir || '')}"
                             target="_blank"
                           >
                             <tq-icon slot="start" name="description"></tq-icon>

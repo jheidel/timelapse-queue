@@ -47,9 +47,9 @@ func TestIntegration(t *testing.T) {
 	ctx, cancel := chromedp.NewContext(allocCtx, chromedp.WithLogf(log.Printf))
 	defer cancel()
 
-	first_folder := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("button.dir-button, button.folder-card-header")`
+	first_folder := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("tq-dir-browser").shadowRoot.querySelector("button.dir-button, button.folder-card-header")`
 
-	add_part := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("div.files.timelapses > div.timelapse .add-button")`
+	add_part := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("tq-dir-browser").shadowRoot.querySelector("div.files.timelapses > div.timelapse .add-button")`
 
 	new_job := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector(".finalize")`
 
@@ -163,8 +163,8 @@ func TestIntegrationVideo(t *testing.T) {
 	ctx, cancel := chromedp.NewContext(allocCtx, chromedp.WithLogf(log.Printf))
 	defer cancel()
 
-	firstFolder := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("button.dir-button, button.folder-card-header")`
-	addVideo := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector(".video-list .timelapse .add-button")`
+	firstFolder := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("tq-dir-browser").shadowRoot.querySelector("button.dir-button, button.folder-card-header")`
+	addVideo := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector("tq-dir-browser").shadowRoot.querySelector(".video-list .timelapse .add-button")`
 	newJob := `document.querySelector("tq-app").shadowRoot.querySelector("tq-browse").shadowRoot.querySelector(".finalize")`
 	cropper := `document.querySelector("tq-app").shadowRoot.querySelector("tq-setup").shadowRoot.querySelector(".cropper-crop-box")`
 	extractChip := `[...document.querySelector("tq-app").shadowRoot.querySelector("tq-setup").shadowRoot.querySelectorAll(".extract-chip")].find(el => el.textContent.trim() === "0.5s")`

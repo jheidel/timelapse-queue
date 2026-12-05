@@ -35,6 +35,10 @@ func (t *MultipartTimelapse) GetOutputFullPath(base string) string {
 	return t.Parts[0].GetOutputFullPath(base)
 }
 
+func (t *MultipartTimelapse) GetOutputFullPathInDir(outputDir, base string) (string, error) {
+	return t.Parts[0].GetOutputFullPathInDir(outputDir, base)
+}
+
 func (t *MultipartTimelapse) SourcePaths() []string {
 	var paths []string
 	for _, p := range t.Parts {

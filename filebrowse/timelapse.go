@@ -44,6 +44,9 @@ type ITimelapse interface {
 	GetPathForIndex(idx int) string
 	// GetOutputFullPath resolves an output filename alongside this source.
 	GetOutputFullPath(base string) string
+	// GetOutputFullPathInDir resolves an output filename inside outputDir
+	// (an API-relative directory path), or alongside this source when outputDir is empty.
+	GetOutputFullPathInDir(outputDir, base string) (string, error)
 	// SourcePaths returns absolute on-disk paths of source video files so
 	// validation and deletion guards can ensure source inputs are never clobbered.
 	SourcePaths() []string
@@ -115,6 +118,10 @@ type Timelapse struct {
 	Count int
 	// Start is the index of the first timelapse.
 	Start int
+	// ModTime is the RFC3339 modification timestamp of the sequence (from its latest frame).
+	ModTime string `json:"ModTime,omitempty"`
+	// EstimatedSize is the approximate total byte size of all frames in the sequence.
+	EstimatedSize int64 `json:"EstimatedSize,omitempty"`
 
 	browser *FileBrowser
 }
@@ -154,6 +161,13 @@ func (t *Timelapse) View() *TimelapseView {
 // GetOutputFullPath returns a path that can be used for file output with the given basename.
 func (t *Timelapse) GetOutputFullPath(base string) string {
 	return t.browser.ResolveOutputPath(t.Path, base)
+}
+
+func (t *Timelapse) GetOutputFullPathInDir(outputDir, base string) (string, error) {
+	if strings.TrimSpace(outputDir) == "" {
+		return t.GetOutputFullPath(base), nil
+	}
+	return t.browser.ResolveDirOutputPath(outputDir, base)
 }
 
 func (t *Timelapse) ImageCount() int {

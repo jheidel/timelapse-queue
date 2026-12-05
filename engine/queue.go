@@ -222,6 +222,12 @@ func isPathWithinRoot(root, target string) bool {
 	}
 	cleanRoot := filepath.Clean(root)
 	cleanTarget := filepath.Clean(target)
+	if rRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		cleanRoot = rRoot
+	}
+	if rTarget, err := filepath.EvalSymlinks(filepath.Dir(cleanTarget)); err == nil {
+		cleanTarget = filepath.Join(rTarget, filepath.Base(cleanTarget))
+	}
 	rel, err := filepath.Rel(cleanRoot, cleanTarget)
 	if err != nil {
 		return false
@@ -236,6 +242,15 @@ func jobOutputDirRel(j *Job) string {
 	if j == nil {
 		return ""
 	}
+	if j.Config != nil {
+		if custom := strings.TrimSpace(j.Config.GetOutputDir()); custom != "" {
+			norm := strings.Trim(filepath.ToSlash(custom), "/")
+			if norm == "." {
+				return ""
+			}
+			return norm
+		}
+	}
 	if j.Timelapse != nil {
 		return j.Timelapse.View().OutputPath
 	}
@@ -247,6 +262,32 @@ func jobOutputDirRel(j *Job) string {
 		return d
 	}
 	return ""
+}
+
+func (q *JobQueue) resolveJobOutputPath(j *Job, base string) (string, error) {
+	if j == nil {
+		return "", fmt.Errorf("missing job")
+	}
+	outDir := ""
+	if j.Config != nil {
+		outDir = strings.TrimSpace(j.Config.GetOutputDir())
+	}
+	if outDir != "" {
+		if q.browser != nil {
+			return q.browser.ResolveDirOutputPath(outDir, base)
+		}
+		if j.Timelapse != nil {
+			return j.Timelapse.GetOutputFullPathInDir(outDir, base)
+		}
+		return "", fmt.Errorf("unable to resolve custom output directory %q for job %v", outDir, j.ID)
+	}
+	if j.Timelapse != nil {
+		return j.Timelapse.GetOutputFullPath(base), nil
+	}
+	if q.browser != nil && j.ImagePath != "" {
+		return q.browser.ResolveOutputPath(j.ImagePath, base), nil
+	}
+	return "", fmt.Errorf("unable to resolve output path for job %v", j.ID)
 }
 
 func (q *JobQueue) deleteJobFiles(ID int) error {
@@ -263,15 +304,13 @@ func (q *JobQueue) deleteJobFiles(ID int) error {
 
 		mp4Name := j.Config.GetFilename()
 		logName := j.Config.GetDebugFilename()
-		var mp4Path, logPath string
-		if j.Timelapse != nil {
-			mp4Path = j.Timelapse.GetOutputFullPath(mp4Name)
-			logPath = j.Timelapse.GetOutputFullPath(logName)
-		} else if q.browser != nil && j.ImagePath != "" {
-			mp4Path = q.browser.ResolveOutputPath(j.ImagePath, mp4Name)
-			logPath = q.browser.ResolveOutputPath(j.ImagePath, logName)
-		} else {
-			return fmt.Errorf("unable to resolve output path for job %v", ID)
+		mp4Path, err := q.resolveJobOutputPath(j, mp4Name)
+		if err != nil {
+			return err
+		}
+		logPath, err := q.resolveJobOutputPath(j, logName)
+		if err != nil {
+			return err
 		}
 
 		if !strings.HasSuffix(strings.ToLower(mp4Path), ".mp4") || !strings.HasSuffix(strings.ToLower(logPath), ".mp4.log") {
@@ -418,10 +457,11 @@ func (q *JobQueue) retryJob(ctx context.Context, ID int) error {
 
 	// Remove any leftover partial output video from the failed/interrupted run
 	// so FFmpeg does not abort on an existing file.
-	if !j.Config.GetConvertOptions().RenameOnly && j.Timelapse != nil {
-		outPath := j.Timelapse.GetOutputFullPath(j.Config.GetFilename())
-		if err := os.Remove(outPath); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove partial output %q: %w", outPath, err)
+	if !j.Config.GetConvertOptions().RenameOnly {
+		if outPath, err := q.resolveJobOutputPath(j, j.Config.GetFilename()); err == nil && outPath != "" {
+			if err := os.Remove(outPath); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("remove partial output %q: %w", outPath, err)
+			}
 		}
 	}
 
@@ -546,10 +586,8 @@ func (q *JobQueue) toJSON() *jsonResp {
 		j.OutputSystemPath = ""
 		if j.State == StateDone && !j.Config.GetConvertOptions().RenameOnly {
 			if q.LocalFS && q.browser != nil {
-				if j.Timelapse != nil {
-					j.OutputSystemPath = j.Timelapse.GetOutputFullPath(j.Config.GetFilename())
-				} else if j.ImagePath != "" {
-					j.OutputSystemPath = q.browser.ResolveOutputPath(j.ImagePath, j.Config.GetFilename())
+				if p, err := q.resolveJobOutputPath(j, j.Config.GetFilename()); err == nil {
+					j.OutputSystemPath = p
 				}
 			} else if q.OpenPathPrefix != "" {
 				j.OutputSystemPath = FormatSystemPath(q.OpenPathPrefix, jobOutputDirRel(j), j.Config.GetFilename())

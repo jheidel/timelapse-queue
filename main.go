@@ -145,6 +145,7 @@ func main() {
 	shutdownCh := make(chan struct{}, 1)
 
 	http.Handle("/filebrowser", fb)
+	http.HandleFunc("/filebrowser-mkdir", fb.ServeMkdir)
 	http.HandleFunc("/timelapse", fb.ServeTimelapse)
 	http.Handle("/image", ih)
 	http.Handle("/log", lh)

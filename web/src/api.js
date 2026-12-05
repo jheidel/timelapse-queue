@@ -24,9 +24,20 @@ async function postForm(url, fields = {}) {
   return text;
 }
 
-export function fetchDirectory(path = '') {
+export function fetchDirectory(path = '', { dirsOnly = false } = {}) {
   const qs = new URLSearchParams({ path: path || '' });
+  if (dirsOnly) {
+    qs.set('dirsOnly', '1');
+  }
   return fetchJson(`/filebrowser?${qs.toString()}`);
+}
+
+export async function createDirectory(parent, name) {
+  const text = await postForm('/filebrowser-mkdir', {
+    parent: parent || '',
+    name: name || '',
+  });
+  return JSON.parse(text);
 }
 
 export function fetchTimelapse(path) {
@@ -110,10 +121,13 @@ export function imageUrl(path, { thumb = false, index = null } = {}) {
   return `/image?${qs.toString()}`;
 }
 
-export function logUrl(path, name) {
+export function logUrl(path, name, outputDir = '') {
   const qs = new URLSearchParams({
     path: path || '',
     name: name || '',
   });
+  if (outputDir) {
+    qs.set('dir', outputDir);
+  }
   return `/log?${qs.toString()}`;
 }

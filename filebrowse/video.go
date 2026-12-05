@@ -46,6 +46,7 @@ type VideoTimelapse struct {
 	Height           int     `json:"Height,omitempty"`
 	VideoCodec       string  `json:"VideoCodec,omitempty"`
 	FileSize         int64   `json:"FileSize,omitempty"`
+	ModTime          string  `json:"ModTime,omitempty"`
 	Probed           bool    `json:"Probed"`
 	IsRenderedOutput bool    `json:"IsRenderedOutput,omitempty"`
 
@@ -73,6 +74,13 @@ func (v *VideoTimelapse) GetPathForIndex(idx int) string {
 
 func (v *VideoTimelapse) GetOutputFullPath(base string) string {
 	return v.browser.ResolveOutputPath(v.Path, base)
+}
+
+func (v *VideoTimelapse) GetOutputFullPathInDir(outputDir, base string) (string, error) {
+	if strings.TrimSpace(outputDir) == "" {
+		return v.GetOutputFullPath(base), nil
+	}
+	return v.browser.ResolveDirOutputPath(outputDir, base)
 }
 
 func (v *VideoTimelapse) SourcePaths() []string {

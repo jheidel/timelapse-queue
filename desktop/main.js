@@ -708,8 +708,8 @@ function registerIpcHandlers() {
   ipcMain.handle('tq:pick-folder', async (_event, currentApiPath) => {
     const defaultPath = apiPathToOsPath(currentApiPath);
     const opts = {
-      title: 'Choose Timelapse Folder',
-      properties: ['openDirectory'],
+      title: 'Choose Folder',
+      properties: ['openDirectory', 'createDirectory'],
     };
     if (defaultPath && fs.existsSync(defaultPath)) {
       opts.defaultPath = defaultPath;

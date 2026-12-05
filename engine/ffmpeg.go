@@ -250,6 +250,12 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 		threads = 1
 	}
 
+	outFilePath, err := timelapse.GetOutputFullPathInDir(config.GetOutputDir(), config.GetFilename())
+	if err != nil {
+		dualErrorf("Failed to resolve output file path: %v", err)
+		return err
+	}
+
 	args := []string{
 		"-framerate", fmt.Sprintf("%d", config.GetFPS()),
 		"-f", "rawvideo",
@@ -273,7 +279,7 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 		// Write progress in a parseable format to stdout (pipe:1 works on Unix and Windows).
 		"-progress", "pipe:1",
 
-		timelapse.GetOutputFullPath(config.GetFilename()),
+		outFilePath,
 	}...)
 
 	cmd := exec.Command(util.LocateFFmpegOrDie(), args...)
@@ -390,7 +396,10 @@ func ConvertFFMpeg(pctx context.Context, logger *log.Logger, config Config, time
 				dualErrorf("Deadline exceeded waiting for next frame")
 
 				wp := func(s string, o func(*profile.Profile)) {
-					outPath := timelapse.GetOutputFullPath(fmt.Sprintf("timeout_%s_profile", s))
+					outPath, err := timelapse.GetOutputFullPathInDir(config.GetOutputDir(), fmt.Sprintf("timeout_%s_profile", s))
+					if err != nil {
+						outPath = timelapse.GetOutputFullPath(fmt.Sprintf("timeout_%s_profile", s))
+					}
 					ppath := profile.ProfilePath(outPath)
 					p := profile.Start(o, ppath)
 					time.Sleep(10 * time.Second)

@@ -95,6 +95,33 @@ export function formatDateTime(isoString) {
 }
 
 /**
+ * Format an ISO timestamp into a compact date for file-browser Details columns
+ * (e.g. "Dec 4, 2:15 PM" for the current year, or "Dec 4, 2025" for older years).
+ */
+export function formatShortDate(isoString, nowDate = new Date()) {
+  if (!isoString) {
+    return '';
+  }
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime()) || date.getFullYear() <= 1970) {
+    return '';
+  }
+  if (date.getFullYear() === nowDate.getFullYear()) {
+    return date.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+  return date.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+/**
  * Format a duration in seconds as M:SS or H:MM:SS (e.g. 7.4 -> "0:07", 3665 -> "1:01:05").
  */
 export function formatTimestamp(seconds) {

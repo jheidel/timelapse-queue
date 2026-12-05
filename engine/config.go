@@ -20,6 +20,8 @@ type Config interface {
 	GetFilename() string
 	// The basename for the output debug file.
 	GetDebugFilename() string
+	// Optional API-relative output directory; empty saves alongside the source.
+	GetOutputDir() string
 	// The desired cropping region.
 	GetRegion() image.Rectangle
 	// The rotation to be applied
@@ -50,6 +52,7 @@ type baseConfig struct {
 	X, Y, Width, Height    int
 	Rotate                 int
 	OutputName             string
+	OutputDir              string `json:"OutputDir,omitempty"`
 	StartFrame, EndFrame   int
 	Skip                   int
 	ExtractIntervalSec     float64 `json:"ExtractIntervalSec,omitempty"`
@@ -167,6 +170,9 @@ func (f *baseConfig) expectedSourceFrames(t filebrowse.ITimelapse) int {
 func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) error {
 	if f.OutputName == "" {
 		return fmt.Errorf("missing output filename")
+	}
+	if f.OutputName == "." || f.OutputName == ".." || strings.ContainsAny(f.OutputName, `/\`) {
+		return fmt.Errorf("invalid output filename %q", f.OutputName)
 	}
 
 	if f.StartFrame < 0 || f.StartFrame >= t.ImageCount() {
@@ -288,19 +294,12 @@ func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) erro
 		}
 	}
 
-	outFullPath := t.GetOutputFullPath(f.GetFilename())
-	for _, src := range t.SourcePaths() {
-		if sameLocalPath(outFullPath, src) {
-			return fmt.Errorf("output file %v cannot overwrite a source video file", f.GetFilename())
-		}
-	}
-	if _, err := os.Stat(outFullPath); err == nil {
-		return fmt.Errorf("the output file %v already exists", f.GetFilename())
-	}
-
 	if f.RenameOnly {
 		if t.Kind() != filebrowse.KindImages {
 			return fmt.Errorf("rename-only mode is only supported for image sequences")
+		}
+		if f.GetOutputDir() != "" {
+			return fmt.Errorf("custom output directory is not supported in rename-only mode")
 		}
 		if f.Stack {
 			return fmt.Errorf("Stacking unsupported with rename")
@@ -308,6 +307,19 @@ func (f *baseConfig) Validate(ctx context.Context, t filebrowse.ITimelapse) erro
 		if f.Deflicker {
 			return fmt.Errorf("Auto-deflicker unsupported with rename")
 		}
+	}
+
+	outFullPath, err := t.GetOutputFullPathInDir(f.GetOutputDir(), f.GetFilename())
+	if err != nil {
+		return fmt.Errorf("invalid output directory: %w", err)
+	}
+	for _, src := range t.SourcePaths() {
+		if sameLocalPath(outFullPath, src) {
+			return fmt.Errorf("output file %v cannot overwrite a source video file", f.GetFilename())
+		}
+	}
+	if _, err := os.Stat(outFullPath); err == nil {
+		return fmt.Errorf("the output file %v already exists", f.GetFilename())
 	}
 
 	return nil
@@ -323,6 +335,10 @@ func (f *baseConfig) GetFilename() string {
 
 func (f *baseConfig) GetDebugFilename() string {
 	return f.GetFilename() + ".log"
+}
+
+func (f *baseConfig) GetOutputDir() string {
+	return strings.TrimSpace(f.OutputDir)
 }
 
 func (f *baseConfig) GetStartEnd() (int, int) {

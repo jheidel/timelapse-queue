@@ -94,6 +94,7 @@ func NewFileBrowser(root string) *FileBrowser {
 type Directory struct {
 	Name           string          `json:"Name"`
 	Path           string          `json:"Path"`
+	ModTime        string          `json:"ModTime,omitempty"`
 	TimelapseCount int             `json:"TimelapseCount,omitempty"`
 	VideoCount     int             `json:"VideoCount,omitempty"`
 	SubdirCount    int             `json:"SubdirCount,omitempty"`
@@ -108,6 +109,7 @@ type Response struct {
 	Dirs           []*Directory
 	Timelapses     []*Timelapse
 	Videos         []*VideoTimelapse `json:"Videos,omitempty"`
+	ExistingFiles  []string          `json:"ExistingFiles,omitempty"`
 }
 
 func isWithinRoot(root, candidate string) bool {
@@ -188,6 +190,154 @@ func (f *FileBrowser) ResolveOutputPath(timelapseRelPath, base string) string {
 		}
 	}
 	return filepath.Join(f.Root, filepath.FromSlash(dir), base)
+}
+
+// ResolveDirPath validates an API-relative directory path and returns its
+// resolved on-disk path, ensuring it exists, is a directory, and stays within Root.
+func (f *FileBrowser) ResolveDirPath(dirAPIPath string) (string, error) {
+	trimmed := strings.TrimSpace(dirAPIPath)
+	if f.MultiDrive {
+		if trimmed == "" || trimmed == "." || trimmed == "/" {
+			return "", errors.New("please choose a drive or folder")
+		}
+		drive, parts, ok := parseDriveAPIPath(trimmed)
+		if !ok {
+			return "", fmt.Errorf("invalid folder path %q", dirAPIPath)
+		}
+		b := buildDriveOSPath(drive, parts)
+		if resolved, err := filepath.EvalSymlinks(b); err == nil {
+			b = resolved
+		}
+		info, err := os.Stat(b)
+		if err != nil {
+			return "", fmt.Errorf("output folder not found: %w", err)
+		}
+		if !info.IsDir() {
+			return "", fmt.Errorf("%q is not a directory", dirAPIPath)
+		}
+		return b, nil
+	}
+
+	norm := filepath.ToSlash(trimmed)
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return "", errors.New("permission denied, invalid folder path")
+		}
+	}
+	if norm == "." || norm == "/" {
+		norm = ""
+	}
+	root, err := filepath.EvalSymlinks(f.Root)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(root, filepath.FromSlash(norm))
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", fmt.Errorf("output folder not found: %w", err)
+	}
+	if !isWithinRoot(root, resolved) {
+		return "", errors.New("permission denied, not in root")
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%q is not a directory", dirAPIPath)
+	}
+	return resolved, nil
+}
+
+// ResolveDirOutputPath resolves a plain filename base inside the validated
+// API-relative directory dirAPIPath.
+func (f *FileBrowser) ResolveDirOutputPath(dirAPIPath, base string) (string, error) {
+	absDir, err := f.ResolveDirPath(dirAPIPath)
+	if err != nil {
+		return "", err
+	}
+	if base == "" {
+		return absDir, nil
+	}
+	if base == "." || base == ".." || strings.ContainsAny(base, `/\`) || filepath.Base(base) != base {
+		return "", fmt.Errorf("invalid output filename %q", base)
+	}
+	return filepath.Join(absDir, base), nil
+}
+
+// ValidateFolderName checks whether name is a safe single-level directory name.
+func ValidateFolderName(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", errors.New("folder name is required")
+	}
+	if len(trimmed) > 128 {
+		return "", errors.New("folder name is too long")
+	}
+	if trimmed == "." || trimmed == ".." || strings.HasPrefix(trimmed, ".") {
+		return "", errors.New("folder name cannot start with a dot")
+	}
+	if strings.HasSuffix(trimmed, ".") || strings.ContainsAny(trimmed, `/\<>:"|?*`) {
+		return "", errors.New("folder name contains unsupported characters")
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("folder name contains control characters")
+		}
+	}
+	upper := strings.ToUpper(strings.SplitN(trimmed, ".", 2)[0])
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return "", fmt.Errorf("folder name %q is reserved", trimmed)
+	}
+	return trimmed, nil
+}
+
+// CreateDir creates a single new child folder inside parentAPIPath and returns
+// its API-relative path.
+func (f *FileBrowser) CreateDir(parentAPIPath, name string) (string, error) {
+	cleanName, err := ValidateFolderName(name)
+	if err != nil {
+		return "", err
+	}
+	parentAbs, err := f.ResolveDirPath(parentAPIPath)
+	if err != nil {
+		return "", err
+	}
+	newAbs := filepath.Join(parentAbs, cleanName)
+	if filepath.Dir(newAbs) != parentAbs {
+		return "", errors.New("invalid folder name")
+	}
+	if _, err := os.Stat(newAbs); err == nil {
+		return "", fmt.Errorf("folder %q already exists: %w", cleanName, os.ErrExist)
+	}
+	if err := os.Mkdir(newAbs, 0755); err != nil {
+		return "", fmt.Errorf("create folder %q: %w", cleanName, err)
+	}
+
+	if f.listCache != nil {
+		f.listCache.Delete(parentAbs)
+		f.listCache.Delete(filepath.Dir(parentAbs))
+	}
+
+	if f.MultiDrive {
+		drive, parts, ok := parseDriveAPIPath(parentAPIPath)
+		if !ok {
+			return "", fmt.Errorf("invalid parent folder %q", parentAPIPath)
+		}
+		return formatDriveAPIPath(drive, append(append([]string(nil), parts...), cleanName)), nil
+	}
+	root, err := filepath.EvalSymlinks(f.Root)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, newAbs)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 func (f *FileBrowser) GetFullPath(p string) (string, error) {
@@ -408,6 +558,7 @@ func (f *FileBrowser) readDirCached(absDir string) ([]os.DirEntry, error) {
 
 func (f *FileBrowser) populateEntries(r *Response, absDir string, entries []os.DirEntry, parentPath string, relFor func(string) (string, error)) error {
 	tmap := make(map[tkey]*Timelapse)
+	tentries := make(map[tkey]os.DirEntry)
 
 	entryNames := make(map[string]bool, len(entries))
 	for _, entry := range entries {
@@ -425,9 +576,14 @@ func (f *FileBrowser) populateEntries(r *Response, absDir string, entries []os.D
 			return err
 		}
 		if entry.IsDir() {
+			var dirModTime string
+			if info, err := entry.Info(); err == nil && !info.ModTime().IsZero() {
+				dirModTime = info.ModTime().UTC().Format(time.RFC3339)
+			}
 			r.Dirs = append(r.Dirs, &Directory{
-				Name: entry.Name(),
-				Path: rel,
+				Name:    entry.Name(),
+				Path:    rel,
+				ModTime: dirModTime,
 			})
 			continue
 		}
@@ -435,12 +591,17 @@ func (f *FileBrowser) populateEntries(r *Response, absDir string, entries []os.D
 		if IsVideoFilename(entry.Name()) {
 			absPath := filepath.Join(absDir, entry.Name())
 			size, modTime := statEntry(entry, absPath)
+			var vidModTime string
+			if modTime > 0 {
+				vidModTime = time.Unix(0, modTime).UTC().Format(time.RFC3339)
+			}
 			r.Videos = append(r.Videos, &VideoTimelapse{
 				Name:             entry.Name(),
 				Path:             rel,
 				ParentPath:       parentPath,
 				KindField:        KindVideo,
 				FileSize:         size,
+				ModTime:          vidModTime,
 				IsRenderedOutput: isRenderedOutputVideo(entry.Name(), entryNames),
 				absPath:          absPath,
 				modTime:          modTime,
@@ -486,6 +647,7 @@ func (f *FileBrowser) populateEntries(r *Response, absDir string, entries []os.D
 			NumLen:     len(numStr),
 			browser:    f,
 		}
+		tentries[key] = entry
 	}
 
 	for len(tmap) > 0 {
@@ -502,6 +664,7 @@ func (f *FileBrowser) populateEntries(r *Response, absDir string, entries []os.D
 		// Count up sequentially and extract all in the same sequence.
 		t := tmap[kmin]
 		count := 0
+		var lastKey tkey
 		for idx := t.Start; ; idx++ {
 			k := tkey{
 				prefix: t.Prefix,
@@ -509,12 +672,26 @@ func (f *FileBrowser) populateEntries(r *Response, absDir string, entries []os.D
 			}
 			if _, ok := tmap[k]; ok {
 				delete(tmap, k)
+				lastKey = k
 			} else {
 				break
 			}
 			count++
 		}
 		t.Count = count
+
+		// Stat only one representative frame per sequence so huge NAS directories
+		// still get accurate ModTime and approximate sequence size in O(sequences).
+		if sampleEntry, ok := tentries[lastKey]; ok {
+			if info, err := sampleEntry.Info(); err == nil {
+				if !info.ModTime().IsZero() {
+					t.ModTime = info.ModTime().UTC().Format(time.RFC3339)
+				}
+				if info.Size() > 0 {
+					t.EstimatedSize = info.Size() * int64(count)
+				}
+			}
+		}
 
 		// And include in the final output set of timelapses.
 		r.Timelapses = append(r.Timelapses, t)
@@ -629,12 +806,22 @@ func (f *FileBrowser) childProbeBudget() time.Duration {
 	return defaultChildProbeBudget
 }
 
-// listPath lists a directory and peeks one level into each direct subdirectory
-// so single-sequence and single-video folders can be previewed from the parent view.
-func (f *FileBrowser) listPath(ctx context.Context, p string) (*Response, error) {
+// listPath lists a directory and (unless dirsOnly is true) peeks one level into
+// each direct subdirectory so single-sequence and single-video folders can be
+// previewed from the parent view.
+func (f *FileBrowser) listPath(ctx context.Context, p string, dirsOnly bool) (*Response, error) {
 	r, err := f.scanDir(p)
 	if err != nil {
 		return nil, err
+	}
+
+	if dirsOnly {
+		r.Timelapses = nil
+		r.Videos = nil
+		if absDir, err := f.ResolveDirPath(p); err == nil {
+			r.ExistingFiles = existingOutputFiles(absDir)
+		}
+		return r, nil
 	}
 
 	if len(r.Videos) > 0 {
@@ -717,13 +904,51 @@ func (f *FileBrowser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := r.Form.Get("path")
-	response, err := f.listPath(r.Context(), p)
+	dirsOnly := r.Form.Get("dirsOnly") == "1" || strings.EqualFold(r.Form.Get("dirsOnly"), "true")
+	response, err := f.listPath(r.Context(), p, dirsOnly)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	js, err := json.Marshal(response)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(js)
+}
+
+// ServeMkdir handles POST /filebrowser-mkdir to create a single subfolder inside
+// an existing browsable directory.
+func (f *FileBrowser) ServeMkdir(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Requires POST", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	parent := r.Form.Get("parent")
+	name := r.Form.Get("name")
+	createdPath, err := f.CreateDir(parent, name)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, os.ErrExist) {
+			status = http.StatusConflict
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	js, err := json.Marshal(struct {
+		Path string `json:"Path"`
+		Name string `json:"Name"`
+	}{
+		Path: createdPath,
+		Name: strings.TrimSpace(name),
+	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

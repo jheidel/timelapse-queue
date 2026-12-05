@@ -18,7 +18,8 @@ import { sharedStyles } from './styles/shared-styles.js';
 import './components/tq-icon.js';
 import './components/tq-collapsible.js';
 import './components/tq-effects-guide.js';
-import { fetchProfiles, fetchTimelapse, fetchQueue, submitConvert, fetchEffectPreview, imageUrl } from './api.js';
+import './components/tq-folder-picker.js';
+import { fetchProfiles, fetchTimelapse, fetchQueue, fetchDirectory, submitConvert, fetchEffectPreview, imageUrl } from './api.js';
 import {
   formatDuration,
   formatProfileName,
@@ -46,6 +47,12 @@ import {
 } from './effects.js';
 import { recordRecentTimelapse, saveLastJobConfig, getLastJobConfig, getSetupPreset } from './recent.js';
 import {
+  loadOutputDirPref,
+  saveOutputDirPref,
+  normalizeApiDir,
+  formatDisplayDir,
+} from './browser-utils.js';
+import {
   FILENAME_RE,
   buildAutoFilename,
   stripAutoSuffixes,
@@ -69,6 +76,12 @@ export class Setup extends LitElement {
     _filenameCleared: { type: Boolean },
     presetBaseName: { type: String },
     queuedJobOutputs: { type: Array },
+    outputDirMode: { type: String },
+    outputDir: { type: String },
+    outputDirExistingFiles: { type: Array },
+    openPathPrefix: { type: String },
+    multiDrive: { type: Boolean },
+    folderPickerOpen: { type: Boolean },
     fps: { type: String },
     startFrame: { type: Number },
     endFrame: { type: Number },
@@ -122,6 +135,13 @@ export class Setup extends LitElement {
     this._filenameCleared = false;
     this.presetBaseName = '';
     this.queuedJobOutputs = [];
+    const savedOutPref = loadOutputDirPref();
+    this.outputDirMode = savedOutPref.mode;
+    this.outputDir = savedOutPref.path;
+    this.outputDirExistingFiles = [];
+    this.openPathPrefix = '';
+    this.multiDrive = false;
+    this.folderPickerOpen = false;
     this.fps = '60';
     this.startFrame = 0;
     this.endFrame = 0;
@@ -171,6 +191,7 @@ export class Setup extends LitElement {
     this._previewDebounce = null;
     this._previewAbort = null;
     this._hasPresetConfig = false;
+    this._presetOutputDirApplied = false;
   }
 
   connectedCallback() {
@@ -208,6 +229,11 @@ export class Setup extends LitElement {
       this._filenameCleared = false;
       this.presetBaseName = '';
       this._hasPresetConfig = false;
+      this._presetOutputDirApplied = false;
+      const savedOutPref = loadOutputDirPref();
+      this.outputDirMode = savedOutPref.mode;
+      this.outputDir = savedOutPref.path;
+      this.outputDirExistingFiles = [];
       if (this.preset) {
         this._loadAndApplyPreset();
       }
@@ -216,7 +242,12 @@ export class Setup extends LitElement {
     if (
       !this.filenameManual &&
       !this._filenameCleared &&
-      (changed.has('timelapse') || changed.has('queuedJobOutputs') || changed.has('presetBaseName'))
+      (changed.has('timelapse') ||
+        changed.has('queuedJobOutputs') ||
+        changed.has('presetBaseName') ||
+        changed.has('outputDirMode') ||
+        changed.has('outputDir') ||
+        changed.has('outputDirExistingFiles'))
     ) {
       this._reselectAutoFilenameIfFocused();
     }
@@ -366,6 +397,14 @@ export class Setup extends LitElement {
       this.fps = String(cfg.FrameRate);
     }
     this.renameOnly = Boolean(cfg.RenameOnly);
+    if (!this.renameOnly && typeof cfg.OutputDir === 'string' && cfg.OutputDir.trim()) {
+      this.outputDirMode = 'custom';
+      this.outputDir = normalizeApiDir(cfg.OutputDir);
+      this._presetOutputDirApplied = true;
+      this._verifyCustomOutputDir(this.outputDir, { clearStickyOnMissing: false });
+    } else if (cfg.RenameOnly) {
+      this._presetOutputDirApplied = false;
+    }
     if (Number(cfg.ExtractIntervalSec) > 0) {
       this.extractMode = 'time';
       this.extractIntervalSec = Number(cfg.ExtractIntervalSec);
@@ -847,11 +886,35 @@ export class Setup extends LitElement {
     return this.timelapse && this.timelapse.Count > 0 ? this.timelapse.Count - 1 : 0;
   }
 
+  get _sourceDirNormalized() {
+    return normalizeApiDir(this.timelapse?.OutputPath || '');
+  }
+
+  get _isCustomOutputDir() {
+    return !this.renameOnly && this.outputDirMode === 'custom';
+  }
+
+  get _effectiveOutputDirNormalized() {
+    return this._isCustomOutputDir ? normalizeApiDir(this.outputDir) : this._sourceDirNormalized;
+  }
+
+  get _effectiveOutputDirForSubmit() {
+    if (!this._isCustomOutputDir) {
+      return '';
+    }
+    const norm = normalizeApiDir(this.outputDir);
+    // "." distinguishes explicit media-root selection from default "same as source".
+    return norm || '.';
+  }
+
   get _autoFilename() {
-    const outDir = String(this.timelapse?.OutputPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const outDir = this._effectiveOutputDirNormalized;
     const queuedNames = (this.queuedJobOutputs || [])
       .filter((entry) => entry.outputDir === outDir && Boolean(entry.renameOnly) === Boolean(this.renameOnly))
       .map((entry) => entry.name);
+    const existingFiles = this._isCustomOutputDir
+      ? this.outputDirExistingFiles || []
+      : this.timelapse?.ExistingFiles || [];
 
     return buildAutoFilename({
       basePrefix: this.presetBaseName,
@@ -868,7 +931,7 @@ export class Setup extends LitElement {
       profileName: this.profileName,
       defaultProfileName: this.profiles[0]?.Name || '',
       fps: this.fps,
-      existingFiles: this.timelapse?.ExistingFiles || [],
+      existingFiles,
       queuedNames,
     });
   }
@@ -1020,21 +1083,28 @@ export class Setup extends LitElement {
         return;
       }
       this.timelapse = tl;
+      if (queueData?.OpenPathPrefix) {
+        this.openPathPrefix = queueData.OpenPathPrefix;
+      }
       this.queuedJobOutputs = (queueData?.Queue || [])
         .map((j) => {
+          const customDir = j?.Config?.OutputDir ? normalizeApiDir(j.Config.OutputDir) : null;
           const rawDir = j?.Timelapse?.ParentPath || '';
           const fallbackDir = (j?.ImagePath || '').replace(/\\/g, '/');
           const slash = fallbackDir.lastIndexOf('/');
-          const dir = (rawDir || (slash >= 0 ? fallbackDir.slice(0, slash) : ''))
-            .replace(/\\/g, '/')
-            .replace(/^\/+|\/+$/g, '');
+          const sourceDir = normalizeApiDir(rawDir || (slash >= 0 ? fallbackDir.slice(0, slash) : ''));
           return {
-            outputDir: dir,
+            outputDir: customDir !== null ? customDir : sourceDir,
             name: j?.Config?.OutputName || '',
             renameOnly: Boolean(j?.Config?.RenameOnly),
           };
         })
         .filter((entry) => entry.name);
+      if (this.outputDirMode === 'custom') {
+        this._verifyCustomOutputDir(this.outputDir, {
+          clearStickyOnMissing: !this._presetOutputDirApplied,
+        });
+      }
       const lastIdx = tl && tl.Count > 0 ? tl.Count - 1 : 0;
       if (tl?.Kind && tl.Kind !== 'images') {
         this.renameOnly = false;
@@ -1306,6 +1376,68 @@ export class Setup extends LitElement {
     });
   }
 
+  async _verifyCustomOutputDir(dirPath, { clearStickyOnMissing = true } = {}) {
+    const target = normalizeApiDir(dirPath);
+    try {
+      const resp = await fetchDirectory(target, { dirsOnly: true });
+      if (this.outputDirMode !== 'custom' || normalizeApiDir(this.outputDir) !== target) {
+        return;
+      }
+      this.outputDirExistingFiles = resp?.ExistingFiles || [];
+      if (resp?.OpenPathPrefix) {
+        this.openPathPrefix = resp.OpenPathPrefix;
+      }
+      this.multiDrive = Boolean(resp?.MultiDrive);
+      if (this.multiDrive && !target) {
+        // Cannot save to virtual "This PC" root; fall back to source folder.
+        this.outputDirMode = 'source';
+        this.outputDir = '';
+        this.outputDirExistingFiles = [];
+        if (clearStickyOnMissing) {
+          saveOutputDirPref({ mode: 'source', path: '' });
+        }
+      }
+    } catch {
+      if (this.outputDirMode !== 'custom' || normalizeApiDir(this.outputDir) !== target) {
+        return;
+      }
+      this.outputDirMode = 'source';
+      this.outputDir = '';
+      this.outputDirExistingFiles = [];
+      if (clearStickyOnMissing) {
+        saveOutputDirPref({ mode: 'source', path: '' });
+      }
+      this.dispatchEvent(
+        new CustomEvent('toast', {
+          detail: 'Saved output folder is no longer available; using source folder.',
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+  }
+
+  _onSelectOutputFolder(e) {
+    const chosen = normalizeApiDir(e.detail?.path || '');
+    this.folderPickerOpen = false;
+    this.outputDirMode = 'custom';
+    this.outputDir = chosen;
+    this.outputDirExistingFiles = e.detail?.existingFiles || [];
+    if (e.detail?.response?.OpenPathPrefix) {
+      this.openPathPrefix = e.detail.response.OpenPathPrefix;
+    }
+    this.multiDrive = Boolean(e.detail?.response?.MultiDrive);
+    saveOutputDirPref({ mode: 'custom', path: chosen });
+  }
+
+  _onResetOutputDir() {
+    this.folderPickerOpen = false;
+    this.outputDirMode = 'source';
+    this.outputDir = '';
+    this.outputDirExistingFiles = [];
+    saveOutputDirPref({ mode: 'source', path: '' });
+  }
+
   async _onSubmit() {
     const profile = this._selectedProfile;
     if (!profile) {
@@ -1326,6 +1458,7 @@ export class Setup extends LitElement {
       Height: this.crop.height || 0,
       Rotate: this.crop.rotate || 0,
       OutputName: this._effectiveFilename,
+      OutputDir: this._effectiveOutputDirForSubmit,
       FrameRate: parseInt(this.fps, 10) || 60,
       StartFrame: this.startFrame,
       EndFrame: this.endFrame,
@@ -1476,6 +1609,127 @@ export class Setup extends LitElement {
 
       .filename-field {
         width: 100%;
+      }
+
+      .save-location-box {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px 16px;
+        padding: 12px 14px;
+        border: 1px solid var(--md-sys-color-outline-variant);
+        border-radius: var(--tq-radius-md);
+        background-color: var(--md-sys-color-surface-container-low);
+      }
+
+      .save-location-box.is-disabled {
+        opacity: 0.72;
+      }
+
+      .save-location-info {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .save-location-icon {
+        width: 36px;
+        height: 36px;
+        border-radius: var(--tq-radius-pill);
+        background-color: var(--md-sys-color-primary-container);
+        color: var(--md-sys-color-on-primary-container);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+
+      .save-location-icon tq-icon {
+        --tq-icon-size: 19px;
+      }
+
+      .save-location-text {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .save-location-label-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .save-location-label {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+        color: var(--md-sys-color-on-surface-variant);
+        white-space: nowrap;
+      }
+
+      .save-custom-badge {
+        display: inline-flex;
+        align-items: center;
+        height: 18px;
+        padding: 0 7px;
+        border-radius: var(--tq-radius-pill);
+        background-color: var(--md-sys-color-primary-container);
+        color: var(--md-sys-color-on-primary-container);
+        font-size: 10px;
+        font-weight: 600;
+      }
+
+      .save-location-value {
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--md-sys-color-on-surface);
+        line-height: 20px;
+      }
+
+      .save-location-path {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--md-sys-color-on-surface);
+        line-height: 19px;
+        overflow-wrap: anywhere;
+      }
+
+      .save-location-sub {
+        font-size: 12px;
+        color: var(--md-sys-color-on-surface-variant);
+        line-height: 17px;
+        overflow-wrap: anywhere;
+      }
+
+      .save-location-text .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      }
+
+      .save-location-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      @container page (max-width: 560px) {
+        .save-location-box {
+          flex-direction: column;
+          align-items: stretch;
+          gap: 10px;
+        }
+
+        .save-location-actions {
+          justify-content: flex-end;
+          width: 100%;
+        }
       }
 
       .filename-field.is-auto {
@@ -2111,9 +2365,19 @@ export class Setup extends LitElement {
     const outputFileDisplay = effectiveFilename
       ? `${effectiveFilename}${this.renameOnly ? '000000.jpg' : '.mp4'}`
       : '';
+    const isCustomOutput = this._isCustomOutputDir;
+    const displayDirOpts = {
+      openPathPrefix: this.openPathPrefix,
+      multiDrive: this.multiDrive,
+    };
+    const sourceDisplayDir = this.timelapse
+      ? formatDisplayDir(this._sourceDirNormalized, displayDirOpts)
+      : '';
+    const customDisplayDir = formatDisplayDir(this.outputDir, displayDirOpts);
+    const activeDisplayDir = isCustomOutput ? customDisplayDir : sourceDisplayDir;
     const fullOutputPath =
       effectiveFilename && this.timelapse
-        ? `${this.timelapse.OutputPath}${outputFileDisplay}`
+        ? `${activeDisplayDir}${outputFileDisplay}`
         : '';
 
     return html`
@@ -2173,6 +2437,59 @@ export class Setup extends LitElement {
                     </md-icon-button>
                   `}
             </md-outlined-text-field>
+
+            <div class="save-location-box ${this.renameOnly ? 'is-disabled' : ''}" id="save-location-row">
+              <div class="save-location-info">
+                <span class="save-location-icon" aria-hidden="true">
+                  <tq-icon name="${isCustomOutput ? 'folder_open' : 'folder'}"></tq-icon>
+                </span>
+                <div class="save-location-text">
+                  <div class="save-location-label-row">
+                    <span class="save-location-label">Save Location</span>
+                    ${isCustomOutput
+                      ? html`<span class="save-custom-badge">Custom</span>`
+                      : ''}
+                  </div>
+                  ${this.renameOnly
+                    ? html`<div class="save-location-sub">Rename-only mode keeps images in their source folder.</div>`
+                    : isCustomOutput
+                      ? html`<div class="save-location-path mono" title="${customDisplayDir}">${customDisplayDir}</div>`
+                      : html`
+                          <div class="save-location-value">Same folder as source</div>
+                          ${sourceDisplayDir
+                            ? html`<div class="save-location-sub mono" title="${sourceDisplayDir}">${sourceDisplayDir}</div>`
+                            : ''}
+                        `}
+                </div>
+              </div>
+              ${!this.renameOnly
+                ? html`
+                    <div class="save-location-actions">
+                      ${isCustomOutput
+                        ? html`
+                            <md-icon-button
+                              id="reset-output-dir-button"
+                              type="button"
+                              aria-label="Reset to source folder"
+                              title="Use same folder as source"
+                              @click="${this._onResetOutputDir}"
+                            >
+                              <tq-icon name="refresh"></tq-icon>
+                            </md-icon-button>
+                          `
+                        : ''}
+                      <md-outlined-button
+                        id="change-output-dir-button"
+                        type="button"
+                        @click="${() => { this.folderPickerOpen = true; }}"
+                      >
+                        <tq-icon slot="icon" name="folder_open"></tq-icon>
+                        Change Folder…
+                      </md-outlined-button>
+                    </div>
+                  `
+                : ''}
+            </div>
 
             ${!this.renameOnly
               ? html`
@@ -3408,6 +3725,16 @@ export class Setup extends LitElement {
           this._onSelectStackMode(e.detail.id);
         }}"
       ></tq-effects-guide>
+
+      <tq-folder-picker
+        .open="${this.folderPickerOpen}"
+        .initialPath="${isCustomOutput ? this.outputDir : this._sourceDirNormalized}"
+        .sourcePath="${this._sourceDirNormalized}"
+        .isCustom="${isCustomOutput}"
+        @closed="${() => { this.folderPickerOpen = false; }}"
+        @tq-select-folder="${this._onSelectOutputFolder}"
+        @tq-select-source="${this._onResetOutputDir}"
+      ></tq-folder-picker>
     `;
   }
 }
