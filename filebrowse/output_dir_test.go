@@ -371,3 +371,112 @@ func TestLogHostOutputDirAndSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestBadCameraClockModTimeHeuristic(t *testing.T) {
+	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
+	dirTime := time.Date(2026, 12, 2, 18, 27, 18, 0, time.UTC)
+
+	cases := []struct {
+		name     string
+		fileTime time.Time
+		fallback time.Time
+		want     time.Time
+	}{
+		{
+			name:     "gopro_2016_rtc_reset_falls_back_to_dir",
+			fileTime: time.Date(2016, 1, 1, 13, 10, 36, 0, time.UTC), // 2016-01-01 05:10:36 -0800
+			fallback: dirTime,
+			want:     dirTime,
+		},
+		{
+			name:     "asia_tz_2016_rtc_reset_falls_back_to_dir",
+			fileTime: time.Date(2015, 12, 31, 15, 10, 0, 0, time.UTC), // 2016-01-01 00:10 +0900
+			fallback: dirTime,
+			want:     dirTime,
+		},
+		{
+			name:     "fat32_1980_epoch_falls_back_to_dir",
+			fileTime: time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC),
+			fallback: dirTime,
+			want:     dirTime,
+		},
+		{
+			name:     "canon_2000_reset_falls_back_to_dir",
+			fileTime: time.Date(2000, 1, 1, 12, 0, 0, 0, time.UTC),
+			fallback: dirTime,
+			want:     dirTime,
+		},
+		{
+			name:     "future_clock_falls_back_to_dir",
+			fileTime: now.Add(30 * 24 * time.Hour),
+			fallback: dirTime,
+			want:     dirTime,
+		},
+		{
+			name:     "real_old_archive_midyear_is_preserved",
+			fileTime: time.Date(2016, 7, 14, 19, 30, 0, 0, time.UTC),
+			fallback: dirTime,
+			want:     time.Date(2016, 7, 14, 19, 30, 0, 0, time.UTC),
+		},
+		{
+			name:     "recent_jan2_shoot_is_preserved",
+			fileTime: time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC),
+			fallback: time.Date(2026, 1, 3, 10, 0, 0, 0, time.UTC),
+			want:     time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := effectiveMediaModTime(tc.fileTime, tc.fallback, now)
+			if !got.Equal(tc.want) {
+				t.Fatalf("effectiveMediaModTime(%v, %v) = %v, want %v", tc.fileTime, tc.fallback, got, tc.want)
+			}
+		})
+	}
+
+	// End-to-end FileBrowser verification: sequence stamped 2016-01-01 inside a 2026-12-02 folder
+	// reports the folder's 2026-12-02 mtime instead of Jan 1, 2016.
+	root := t.TempDir()
+	seqDir := filepath.Join(root, "03")
+	if err := os.MkdirAll(seqDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	badGoProTime := time.Date(2016, 1, 1, 13, 10, 36, 0, time.UTC)
+	for _, name := range []string{"G0012198.JPG", "G0012199.JPG"} {
+		full := filepath.Join(seqDir, name)
+		if err := os.WriteFile(full, []byte("jpegdata"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(full, badGoProTime, badGoProTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(seqDir, dirTime, dirTime); err != nil {
+		t.Fatal(err)
+	}
+
+	fb := NewFileBrowser(root)
+	fb.BrowseProbeBudget = 30 * time.Second
+	fb.ChildProbeBudget = 30 * time.Second
+
+	rec := httptest.NewRecorder()
+	fb.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/filebrowser?path=03", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Timelapses) != 1 {
+		t.Fatalf("len(Timelapses) = %d, want 1", len(resp.Timelapses))
+	}
+	gotTime, err := time.Parse(time.RFC3339, resp.Timelapses[0].ModTime)
+	if err != nil {
+		t.Fatalf("parse ModTime %q: %v", resp.Timelapses[0].ModTime, err)
+	}
+	if !gotTime.Equal(dirTime) {
+		t.Fatalf("GoPro reset sequence ModTime = %v, want fallback %v", gotTime, dirTime)
+	}
+}

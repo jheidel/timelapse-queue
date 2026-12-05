@@ -283,9 +283,7 @@ export function entryModTimeMs(entry) {
     return 0;
   }
   if (entry.kind === 'folder') {
-    const dirTs = parseIsoMs(entry.dir?.ModTime);
-    const mediaTs = parseIsoMs(entry.media?.ModTime);
-    return Math.max(dirTs, mediaTs);
+    return parseIsoMs(entry.dir?.ModTime || entry.media?.ModTime);
   }
   return parseIsoMs(entry.item?.ModTime);
 }

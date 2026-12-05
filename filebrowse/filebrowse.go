@@ -556,9 +556,57 @@ func (f *FileBrowser) readDirCached(absDir string) ([]os.DirEntry, error) {
 	return v, nil
 }
 
+// isSuspectCameraClock reports whether fileModTime looks like an unset or
+// reset camera RTC clock (e.g. GoPro dead-battery 2016-01-01, FAT32 1980,
+// Unix 1970, or a future clock) rather than a genuine capture timestamp.
+func isSuspectCameraClock(fileModTime, fallbackTime, now time.Time) bool {
+	if fileModTime.IsZero() {
+		return true
+	}
+	// Pre-2005 timestamps (Unix 1970, FAT32 1980, 2000/2001 camera resets).
+	if fileModTime.UTC().Year() < 2005 {
+		return true
+	}
+	// Camera clock set in the future.
+	if !now.IsZero() && fileModTime.After(now.Add(24*time.Hour)) {
+		return true
+	}
+	// Camera RTC factory reset near Jan 1 (handles all timezones via [-14h, +7d]
+	// around Jan 1 00:00 UTC) when the parent folder is >6 months newer.
+	if !fallbackTime.IsZero() && fallbackTime.Sub(fileModTime) > 180*24*time.Hour {
+		u := fileModTime.UTC()
+		for _, y := range []int{u.Year(), u.Year() + 1} {
+			jan1 := time.Date(y, time.January, 1, 0, 0, 0, 0, time.UTC)
+			diff := u.Sub(jan1)
+			if diff >= -14*time.Hour && diff <= 7*24*time.Hour {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// effectiveMediaModTime returns fileModTime unless it appears to come from a
+// bad/reset camera clock, in which case it falls back to a sane fallbackTime
+// (such as the parent directory's filesystem mtime).
+func effectiveMediaModTime(fileModTime, fallbackTime, now time.Time) time.Time {
+	if isSuspectCameraClock(fileModTime, fallbackTime, now) {
+		if !fallbackTime.IsZero() && fallbackTime.UTC().Year() >= 2005 && (now.IsZero() || !fallbackTime.After(now.Add(24*time.Hour))) {
+			return fallbackTime
+		}
+	}
+	return fileModTime
+}
+
 func (f *FileBrowser) populateEntries(r *Response, absDir string, entries []os.DirEntry, parentPath string, relFor func(string) (string, error)) error {
 	tmap := make(map[tkey]*Timelapse)
 	tentries := make(map[tkey]os.DirEntry)
+
+	now := time.Now()
+	var dirFallback time.Time
+	if dirInfo, err := os.Stat(absDir); err == nil && !dirInfo.ModTime().IsZero() {
+		dirFallback = dirInfo.ModTime()
+	}
 
 	entryNames := make(map[string]bool, len(entries))
 	for _, entry := range entries {
@@ -593,7 +641,12 @@ func (f *FileBrowser) populateEntries(r *Response, absDir string, entries []os.D
 			size, modTime := statEntry(entry, absPath)
 			var vidModTime string
 			if modTime > 0 {
-				vidModTime = time.Unix(0, modTime).UTC().Format(time.RFC3339)
+				eff := effectiveMediaModTime(time.Unix(0, modTime), dirFallback, now)
+				if !eff.IsZero() {
+					vidModTime = eff.UTC().Format(time.RFC3339)
+				}
+			} else if !dirFallback.IsZero() {
+				vidModTime = dirFallback.UTC().Format(time.RFC3339)
 			}
 			r.Videos = append(r.Videos, &VideoTimelapse{
 				Name:             entry.Name(),
@@ -684,8 +737,9 @@ func (f *FileBrowser) populateEntries(r *Response, absDir string, entries []os.D
 		// still get accurate ModTime and approximate sequence size in O(sequences).
 		if sampleEntry, ok := tentries[lastKey]; ok {
 			if info, err := sampleEntry.Info(); err == nil {
-				if !info.ModTime().IsZero() {
-					t.ModTime = info.ModTime().UTC().Format(time.RFC3339)
+				eff := effectiveMediaModTime(info.ModTime(), dirFallback, now)
+				if !eff.IsZero() {
+					t.ModTime = eff.UTC().Format(time.RFC3339)
 				}
 				if info.Size() > 0 {
 					t.EstimatedSize = info.Size() * int64(count)

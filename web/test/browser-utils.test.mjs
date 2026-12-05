@@ -136,7 +136,8 @@ test('sortBrowserEntries keeps folders pinned on top across all columns and dire
       kind: 'folder',
       name: 'day10',
       dir: { Name: 'day10', ModTime: '2026-04-10T00:00:00Z' },
-      media: { Count: 200, EstimatedSize: 500000, ModTime: '2026-04-10T00:00:00Z' },
+      // Even if inner media has a newer or older timestamp, folder rows sort by dir.ModTime
+      media: { Count: 200, EstimatedSize: 500000, ModTime: '2026-04-25T00:00:00Z' },
     },
     {
       kind: 'sequence',

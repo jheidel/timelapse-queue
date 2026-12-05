@@ -1737,8 +1737,9 @@ export class TqDirBrowser extends LitElement {
             const media = entry.media;
             const info = folderBadgeInfo(dir);
             const selectedCount = media ? this._selectedCountFor(media.Path) : 0;
-            const modShort = formatShortDate(media?.ModTime || dir.ModTime);
-            const modFull = formatDateTime(media?.ModTime || dir.ModTime);
+            const modIso = dir.ModTime || media?.ModTime;
+            const modShort = formatShortDate(modIso);
+            const modFull = formatDateTime(modIso);
             return html`
               <div class="list-row ${selectedCount > 0 ? 'is-selected' : ''}" role="listitem">
                 <button
@@ -1940,7 +1941,7 @@ export class TqDirBrowser extends LitElement {
                 const media = entry.media;
                 const info = folderBadgeInfo(dir);
                 const selectedCount = media ? this._selectedCountFor(media.Path) : 0;
-                const modIso = media?.ModTime || dir.ModTime;
+                const modIso = dir.ModTime || media?.ModTime;
                 const modShort = formatShortDate(modIso);
                 const modFull = formatDateTime(modIso);
                 const sizeStr = media ? itemSizeDisplay(media) : '';
