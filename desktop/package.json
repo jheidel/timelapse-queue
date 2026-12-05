@@ -1,7 +1,7 @@
 {
   "name": "timelapse-queue-desktop",
   "productName": "Timelapse Queue",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "private": true,
   "description": "Desktop wrapper for Timelapse Queue with local filesystem browsing and background tray processing",
   "main": "main.js",
